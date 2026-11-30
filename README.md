@@ -1,54 +1,97 @@
-# Second Brain Core (Projet Davinci — Partie 1)
+# Second Brain Core — Projet Davinci
 
-Implémentation de référence basée sur la spécification [architecture.md](architecture.md) *(conservée intacte comme document de référence)*.
+> **Un système de mémoire personnel à vie, local-first, immuable et indépendant des modèles LLM.**
 
----
-
-## 📊 État d'avancement par Jalons
-
-| Jalon | Intitulé | Statut | Détails & Critère de validation |
-| :--- | :--- | :--- | :--- |
-| **Jalon 1** | **Socle Domaine, Event Store & Vault L0** | ✅ **Terminé** | 17/17 tests `pytest` verts, `ruff check` propre, replay complet `memory_events` validé. |
-| **Jalon 2** | Indexation Hybride (`FTS5` + `sqlite-vec` + `NetworkX`), Isolation Box, Formule $W(c)$ & Niveau 1 | ⏳ À venir | Prochaine étape après validation. |
-| **Jalon 3** | Pipelines LangGraph (`Ingestion` + `Sleep`), Vérificateurs & Rendu Obsidian L3 (`[[wikilinks]]`) | ⏳ À venir | — |
-| **Jalon 4** | Serveur MCP (`FastMCP`), CLI `brain digest` & Harnais d'évaluations (BEAM) | ⏳ À venir | — |
+Second Brain Core (Partie 1) est le socle mémoire d'un assistant cognitif personnel : il stocke vos notes brutes et sources externes sous forme de preuves Markdown immuables (**Vault Obsidian + Git**), maintient un état transactionnel reconstructible par **Event Sourcing (SQLite WAL)**, sépare strictement votre voix (`user`) des connaissances externes (`augmented`), et prépare une interface **MCP** unique pour y connecter n'importe quel agent IA (Claude Code, Antigravity, futurs sous-agents).
 
 ---
 
-## 🗺️ Correspondance avec `architecture.md`
+## ✨ Principes fondateurs
 
-### Composants implémentés (Jalon 1)
-
-* **Configuration & Environnement** :
-  * [pyproject.toml](pyproject.toml), [.env.example](.env.example), [.gitignore](.gitignore)
-  * [src/brain/config.py](src/brain/config.py) — `BrainSettings` (chemins du Vault, SQLite, budget Mémoire de Travail, plafond digest).
-* **Couche Domaine & Garde-fous Épistémiques (Section 2 & 5)** :
-  * [src/brain/domain/ontology.py](src/brain/domain/ontology.py) — Enums figés (`AuthorVoice`, `SourceType`, `TrustTier`, `ClaimType`, `ClaimScope`, `ReviewStatus`, `RelationType`, `TensionStatus`, `BoxStatus`, `ConceptStatus`, `MasteryLevel`, `EventType`), transitions autorisées, interdiction pour un agent de valider/rejeter/résoudre une tension ou d'usurper la voix `user`, générateur UUIDv7.
-  * [src/brain/domain/models.py](src/brain/domain/models.py) — Modèles Pydantic v2 (`MemoryEvent`, `Source`, `Claim`, `Relation`, `Box`, `Concept`, `LearningState`, `LLMUsage`) avec horodatage système local (`system_now()`).
-* **Stockage SQLite WAL & Event Sourcing (Section 4 & 5)** :
-  * [src/brain/storage/database.py](src/brain/storage/database.py) — 9 tables SQLAlchemy 2.0 (`memory_events`, `boxes`, `sources`, `claims`, `relations`, `concepts`, `claim_concepts`, `learning_state`, `llm_usage`) + pragmas SQLite (`WAL`, `foreign_keys=ON`, `busy_timeout=5000`).
-  * [alembic.ini](alembic.ini) & [migrations/versions/0001_initial_schema.py](migrations/versions/0001_initial_schema.py) — Migration initiale du schéma.
-  * [src/brain/storage/event_store.py](src/brain/storage/event_store.py) — Journal append-only, projections ACID, détection automatique d'`open_tension` sur contradiction avec un claim `user`, `rebuild_projections()` (replay complet depuis zéro), export/import JSONL.
-* **Vault Obsidian & Preuves L0 Immuables (Section 2, 3 & 8)** :
-  * [src/brain/storage/vault_fs.py](src/brain/storage/vault_fs.py) — Initialisation du Vault (`self/`, `inbox/`, `sources/`, `boxes/`, `concepts/`, `events_backup/`, `archive/`) avec dépôt Git séparé, capture brute en `inbox/`, figeage immuable vers `sources/YYYY/MM/` avec SHA-256 + commit Git, vérification d'intégrité, export JSONL dans `events_backup/`.
-
-### Composants restant à implémenter (Jalons 2 à 4)
-
-* **Jalon 2** : `domain/weighting.py` ($W(c)$), `storage/graph_engine.py` (`NetworkX`), `retrieval/embedder.py`, `retrieval/hybrid_search.py` (`FTS5` + `sqlite-vec` + RRF + isolation Box), `retrieval/working_memory.py` (Niveau 1), `interfaces/cli.py` (`brain ask`).
-* **Jalon 3** : `pipelines/llm_gateway.py` (LiteLLM), `pipelines/verifiers.py` (citation déterministe + NLI cross-modèle), `pipelines/ingestion_graph.py`, `pipelines/sleep_graph.py`, `pipelines/view_renderer.py` (Markdown L3 + `[[wikilinks]]`).
-* **Jalon 4** : `interfaces/mcp_server.py` (9 outils `FastMCP`), `interfaces/api.py` (FastAPI), `brain digest`, `evals/run_evals.py`.
+* **Preuves immuables (L0), tout le reste dérivé** : aucune source brute n'est jamais écrasée par un résumé LLM ; toute synthèse (L3) est régénérable depuis L0 avec citations exactes vérifiées.
+* **Séparation stricte des voix (`user` vs `augmented`)** : vos mots ont une autorité maximale (`user_verbatim`). Aucun agent ne peut valider un claim, résoudre une contradiction ou écraser votre voix.
+* **Alignement à l'usage (*Just-in-Time*)** : les connaissances augmentées sont utilisables immédiatement avec le statut `unvalidated`, et les contradictions avec votre voix remontent sous forme de tensions à trancher.
+* **Boxes dynamiques & *Bigger Picture*** : isolation des contextes projet (`box_local`) et capitalisation des principes transversaux (`global_transversal`), sans taxonomie personnelle codée en dur (seuls 3 invariants système : `self/`, `inbox/`, `archive/`).
+* **Vault Obsidian natif** : fichiers Markdown + Git avec `[[wikilinks]]` générés automatiquement pour refléter le graphe épistémique dans le *Graph View*.
 
 ---
 
-## 🧪 Commandes utiles (Windows PowerShell)
+## 🏗️ Stack technique
+
+| Composant | Technologie |
+| :--- | :--- |
+| **Langage & Validation** | Python 3.12+ (testé sur 3.13), Pydantic v2, Pydantic Settings |
+| **Stockage L0 & L3** | Markdown + YAML frontmatter + Git (Vault Obsidian dédié) |
+| **Stockage L1/L2 & État** | SQLite (mode WAL) + SQLAlchemy 2.0 + Alembic (Event Sourcing) |
+| **Recherche Hybride *(Jalon 2)*** | SQLite `FTS5` (BM25) + `sqlite-vec` + `NetworkX` |
+| **Pipelines Offline *(Jalon 3)*** | LangGraph + LiteLLM (zéro LLM sur le chemin *Online*) |
+| **Interface Agents *(Jalon 4)*** | FastMCP (serveur MCP) + FastAPI + CLI Typer |
+
+---
+
+## 📍 État du projet
+
+| Jalon | Périmètre | Statut |
+| :--- | :--- | :--- |
+| **Jalon 1** | Socle Domaine, Event Store SQLite WAL & Vault L0 | ✅ Terminé (`17/17` tests) |
+| **Jalon 2** | Indexation Hybride, Isolation Box, Poids $W(c)$ & Niveau 1 | ⏳ À venir |
+| **Jalon 3** | Pipelines LangGraph (`Ingestion` + `Sleep`) & Rendu Obsidian L3 | ⏳ À venir |
+| **Jalon 4** | Serveur MCP (`FastMCP`), CLI `brain digest` & Évaluations BEAM | ⏳ À venir |
+
+👉 Le détail complet de l'avancement étape par étape et la correspondance avec [architecture.md](architecture.md) se trouvent dans **[PROGRESS.md](PROGRESS.md)**.
+
+---
+
+## 🚀 Installation & Démarrage rapide
+
+### Prérequis
+* Python **3.12+**
+* Git
+
+### Installation (Windows PowerShell)
 
 ```powershell
-# Lancer toute la suite de tests
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+```
+
+### Configuration (optionnelle)
+Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vault/`, `brain.db`).
+> Aucune clé API LLM n'est requise pour le Jalon 1 ni pour le chemin *Online* du Jalon 2.
+
+### Lancer les tests & le linter
+
+```powershell
+# Suite de tests
 .\.venv\Scripts\pytest.exe
 
-# Vérifier le lint
+# Vérification du code (Ruff)
 .\.venv\Scripts\ruff.exe check src tests migrations
 
-# Appliquer les migrations Alembic sur la base locale
+# Migrations SQLite via Alembic
 .\.venv\Scripts\alembic.exe upgrade head
 ```
+
+---
+
+## 📁 Arborescence actuelle
+
+```text
+├── architecture.md          # Spécification d'architecture de référence
+├── PROGRESS.md              # Suivi détaillé de l'avancement par jalons
+├── LICENSE                  # Licence MIT
+├── pyproject.toml           # Configuration Python, dépendances, pytest & ruff
+├── alembic.ini              # Configuration des migrations SQLite
+├── migrations/              # Scripts de migration Alembic
+├── src/brain/
+│   ├── config.py            # Configuration centralisée (BrainSettings)
+│   ├── domain/              # Modèles Pydantic v2 & ontologie épistémique
+│   └── storage/             # SQLite WAL, Event Store (replay) & Vault L0 Git
+└── tests/                   # Suite de tests pytest
+```
+
+---
+
+## 📄 Licence
+
+Ce projet est distribué sous licence **MIT** — voir le fichier [LICENSE](LICENSE).
