@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment & local databases
+.env
+.env.local
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# Testing & tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Vault Obsidian (dépôt Git séparé pour les données personnelles)
+vault/
