@@ -318,7 +318,11 @@ def derive_trust_tier(
     source_type: SourceType,
 ) -> TrustTier:
     """Dérive le niveau de confiance d'une source depuis l'acteur, le canal et le type."""
-    # Anti-auto-citation (§2.8) : tout contenu soumis par un agent ou client MCP est `agent_submitted`
+    # `fetch_source` télécharge une URL externe côté serveur (jamais auto-rédigé par l'agent)
+    if capture_channel == CaptureChannel.FETCH_SOURCE:
+        return TrustTier.UNVERIFIED_WEB
+
+    # Anti-auto-citation (§2.8) : tout contenu soumis directement par un agent ou client MCP est `agent_submitted`
     if actor_kind in (ActorKind.AGENT, ActorKind.MCP_CLIENT) or capture_channel == CaptureChannel.MCP:
         return TrustTier.AGENT_SUBMITTED
 

@@ -16,7 +16,7 @@ from brain.domain.ontology import (
     DomainSensitivity,
     SourceType,
 )
-from brain.pipelines.ingestion import import_local
+from brain.pipelines.ingestion import fetch_source, import_local
 from brain.pipelines.llm_gateway import LiteLLMGateway
 from brain.pipelines.sleep import run_sleep
 from brain.retrieval.embedder import DeterministicHashEmbedder, Embedder, FastEmbedder
@@ -138,6 +138,41 @@ def import_cmd(
         svc.close()
 
 
+@app.command("fetch")
+def fetch_cmd(
+    url: Annotated[str, typer.Argument(help="URL HTTP/HTTPS publique à capturer (durci SSRF).")],
+    box: Annotated[str | None, typer.Option("--box", help="Slug de la Box cible.")] = None,
+    source_type: Annotated[
+        SourceType,
+        typer.Option("--type", help="Type de source (défaut: web_clip)."),
+    ] = SourceType.WEB_CLIP,
+    sensitive: Annotated[
+        bool, typer.Option("--sensitive", help="Marque la source comme sensible.")
+    ] = False,
+) -> None:
+    """Télécharge une source web côté serveur sous garde-fou SSRF et la fige en L0."""
+    settings = get_settings()
+    svc = BrainService(settings)
+    try:
+        svc.ensure_default_actors()
+        box_id = _resolve_box_id(svc, box, create_if_missing=True, is_sensitive=sensitive)
+        sens = DomainSensitivity.SENSITIVE if sensitive else DomainSensitivity.NORMAL
+        res = fetch_source(
+            svc,
+            url,
+            actor_id="user:cli",
+            box_id=box_id,
+            source_type=source_type,
+            sensitivity_level=sens,
+        )
+        typer.echo(
+            f"Téléchargé L0 : {res.frozen.full_path} (source_id={res.source.source_id}, "
+            f"ip={res.resolved_ip}, trust={res.source.trust_tier.value})"
+        )
+    finally:
+        svc.close()
+
+
 @app.command("sleep")
 def sleep_cmd(
     box: Annotated[str | None, typer.Option("--box", help="Limiter le Sleep à une Box.")] = None,
@@ -155,7 +190,7 @@ def sleep_cmd(
         ),
     ] = False,
 ) -> None:
-    """Exécute la consolidation Sleep (étapes 1 à 5 : L0, chunks, extraction, vérif citation)."""
+    """Exécute la consolidation Sleep (étapes 1 à 6 : L0, chunks, extraction, citation & NLI)."""
     settings = get_settings()
     svc = BrainService(settings)
     try:
@@ -174,6 +209,7 @@ def sleep_cmd(
             f"Sleep terminé : frozen={report.frozen_from_inbox}, "
             f"chunked={report.chunked_sources}, extracted={report.extracted_sources}, "
             f"passages_only={report.skipped_passages_only}, claims={report.proposed_claims}, "
+            f"nli_ok={report.nli_verified_claims}, nli_rej={report.nli_rejected_claims}, "
             f"retries={report.quote_retries}, garbage={len(report.rejected_garbage)}"
         )
     finally:

@@ -98,6 +98,24 @@ class BrainSettings(BaseSettings):
         default="gemini/gemini-2.5-flash",
         description="Modèle d'une autre famille pour le juge NLI inter-familles (Jalon 3+).",
     )
+    llm_sensitive_nli_model: str = Field(
+        default="ollama/llama3.1:8b",
+        description="Modèle local d'une autre famille pour le juge NLI sur sources/boxes sensibles (§2.9).",
+    )
+    fetch_allowed_domains: list[str] = Field(
+        default_factory=list,
+        description="Liste blanche optionnelle de domaines pour `fetch_source` (vide = tout domaine public).",
+    )
+    fetch_max_bytes: int = Field(
+        default=5 * 1024 * 1024,
+        ge=1024,
+        description="Limite maximale après décompression pour `fetch_source` (5 Mo, §6.B).",
+    )
+    fetch_timeout_seconds: float = Field(
+        default=15.0,
+        ge=1.0,
+        description="Délai d'attente réseau pour `fetch_source`.",
+    )
     sleep_budget_usd: float = Field(
         default=0.50,
         ge=0.0,

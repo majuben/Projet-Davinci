@@ -1,4 +1,4 @@
-"""Pipeline offline / Sleep v1.2.1 — Étapes 1 à 5 bornées + reprise par `source_pipeline`."""
+"""Pipeline offline / Sleep v1.2.1 — Étapes 1 à 6 bornées (avec juge NLI inter-familles) & reprise."""
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,7 +11,9 @@ from brain.domain.ontology import (
     AuthorVoice,
     CaptureChannel,
     DomainSensitivity,
+    EpistemicMode,
     ExtractionPolicy,
+    NliVerdict,
     ReviewState,
     SegmentOriginKind,
     SegmentSpeaker,
@@ -19,13 +21,15 @@ from brain.domain.ontology import (
     TrustTier,
     format_utc_iso,
 )
-from brain.pipelines.llm_gateway import BudgetExceededError, LLMGateway
-from brain.pipelines.verifiers import verify_quote_in_segment
+from brain.pipelines.llm_gateway import BudgetExceededError, LLMGateway, NLIGateway
+from brain.pipelines.verifiers import verify_entailment_nli, verify_quote_in_segment
 from brain.retrieval.embedder import Embedder
 from brain.retrieval.hybrid_search import index_claim, index_source_chunks
 from brain.storage.database import (
     ActorRow,
     BoxRow,
+    ClaimEvidenceRow,
+    ClaimRow,
     DatabaseManager,
     SourcePipelineRow,
     SourceRow,
@@ -37,7 +41,7 @@ from brain.storage.segmenter import find_frontmatter_end
 
 @dataclass
 class SleepRunReport:
-    """Bilan structuré et auditable d'une passe Sleep (étapes 1 à 5)."""
+    """Bilan structuré et auditable d'une passe Sleep (étapes 1 à 6)."""
 
     frozen_from_inbox: int = 0
     chunked_sources: int = 0
@@ -45,6 +49,8 @@ class SleepRunReport:
     skipped_passages_only: int = 0
     proposed_claims: int = 0
     quote_retries: int = 0
+    nli_verified_claims: int = 0
+    nli_rejected_claims: int = 0
     rejected_garbage: list[dict[str, str]] = field(default_factory=list)
     errors: list[dict[str, str]] = field(default_factory=list)
     budget_stopped: bool = False
@@ -175,11 +181,90 @@ def _select_segments_for_extraction(
     return list(segments)
 
 
+def _verify_pending_source_evidences(
+    service: BrainService,
+    *,
+    store: EventStore,
+    src: SourceRow,
+    nli_gateway: NLIGateway,
+    sleep_actor_id: str,
+    src_sensitivity: DomainSensitivity,
+    report: SleepRunReport,
+) -> bool:
+    """Étape 6 rétroactive : évalue via NLI les preuves déjà proposées sans `nli_verdict`."""
+    db = store.db
+    with db.session() as session:
+        rows = list(
+            session.execute(
+                select(ClaimEvidenceRow, ClaimRow)
+                .join(ClaimRow, ClaimRow.claim_id == ClaimEvidenceRow.claim_id)
+                .where(
+                    ClaimEvidenceRow.source_id == src.source_id,
+                    ClaimEvidenceRow.nli_verdict.is_(None),
+                    ClaimRow.review_state != ReviewState.REJECTED.value,
+                )
+                .order_by(ClaimEvidenceRow.evidence_id.asc())
+            ).all()
+        )
+
+    for ev_row, claim_row in rows:
+        try:
+            nli_res = verify_entailment_nli(
+                nli_gateway,
+                db=db,
+                source_id=src.source_id,
+                quote=ev_row.quote,
+                claim_text=claim_row.claim_text,
+                epistemic_mode=EpistemicMode(claim_row.epistemic_mode),
+                attribution=claim_row.attribution,
+                qualifier=claim_row.qualifier,
+                sensitivity_level=src_sensitivity,
+                extractor_model_id=claim_row.derived_by_model,
+            )
+        except BudgetExceededError:
+            report.budget_stopped = True
+            return False
+        except (RuntimeError, ValueError, OSError) as exc:
+            report.errors.append({"source_id": src.source_id, "error": str(exc)})
+            _upsert_pipeline_stage(
+                db,
+                source_id=src.source_id,
+                stage="nli_verified",
+                status="failed",
+                now_iso=format_utc_iso(service.clock()),
+                error=str(exc),
+            )
+            return False
+
+        updated_evidence = ClaimEvidence(
+            evidence_id=ev_row.evidence_id,
+            claim_id=ev_row.claim_id,
+            source_id=ev_row.source_id,
+            segment_id=ev_row.segment_id,
+            quote=ev_row.quote,
+            char_start=ev_row.char_start,
+            char_end=ev_row.char_end,
+            is_primary=bool(ev_row.is_primary),
+            source_origin=ev_row.source_origin,
+            nli_verdict=nli_res.verdict,
+            nli_model_id=nli_res.model_id,
+            verified_at=service.clock(),
+        )
+        store.verify_evidence(updated_evidence, actor_id=sleep_actor_id)
+        if nli_res.passed:
+            report.nli_verified_claims += 1
+        else:
+            report.nli_rejected_claims += 1
+
+    return True
+
+
 def _process_store_sources(
     service: BrainService,
     *,
     store: EventStore,
     gateway: LLMGateway,
+    nli_gateway: NLIGateway | None,
     embedder: Embedder,
     sleep_actor_id: str,
     sensitive_box_slug: str | None,
@@ -213,7 +298,36 @@ def _process_store_sources(
             )
             report.chunked_sources += 1
 
-        if _is_stage_done(db, src.source_id, "quote_verified"):
+        quote_done = _is_stage_done(db, src.source_id, "quote_verified")
+        nli_done = _is_stage_done(db, src.source_id, "nli_verified")
+        if quote_done and (nli_gateway is None or nli_done):
+            continue
+
+        src_sensitivity = (
+            DomainSensitivity.SENSITIVE
+            if sensitive_box_slug is not None
+            else DomainSensitivity(src.sensitivity_level)
+        )
+        if quote_done and nli_gateway is not None and not nli_done:
+            ok = _verify_pending_source_evidences(
+                service,
+                store=store,
+                src=src,
+                nli_gateway=nli_gateway,
+                sleep_actor_id=sleep_actor_id,
+                src_sensitivity=src_sensitivity,
+                report=report,
+            )
+            if report.budget_stopped:
+                return
+            if ok:
+                _upsert_pipeline_stage(
+                    db,
+                    source_id=src.source_id,
+                    stage="nli_verified",
+                    status="done",
+                    now_iso=format_utc_iso(service.clock()),
+                )
             continue
 
         policy = ExtractionPolicy(src.extraction_policy)
@@ -253,15 +367,30 @@ def _process_store_sources(
             _upsert_pipeline_stage(
                 db, source_id=src.source_id, stage="quote_verified", status="done", now_iso=now_iso
             )
+            if nli_gateway is not None:
+                ok = _verify_pending_source_evidences(
+                    service,
+                    store=store,
+                    src=src,
+                    nli_gateway=nli_gateway,
+                    sleep_actor_id=sleep_actor_id,
+                    src_sensitivity=src_sensitivity,
+                    report=report,
+                )
+                if report.budget_stopped:
+                    return
+                if ok:
+                    _upsert_pipeline_stage(
+                        db,
+                        source_id=src.source_id,
+                        stage="nli_verified",
+                        status="done",
+                        now_iso=format_utc_iso(service.clock()),
+                    )
             continue
 
         full_l0_text = service.vault.read_l0_text(
             src.file_path, sensitive_box_slug=sensitive_box_slug
-        )
-        src_sensitivity = (
-            DomainSensitivity.SENSITIVE
-            if sensitive_box_slug is not None
-            else DomainSensitivity(src.sensitivity_level)
         )
 
         # Étapes 4 & 5 (`extract_claims` + `verify_quote_deterministic` avec max 2 retries -> garbage)
@@ -336,10 +465,61 @@ def _process_store_sources(
                     }
                 )
 
-            # Persiste et indexe les claims dont la citation est vérifiée
+            # Étape 6 (`verify_entailment_nli`) puis persistance et indexation des claims soutenus
             for cand, qres, call_res in verified_batch:
                 if report.proposed_claims >= max_claims:
                     break
+
+                matched_quote = qres.matched_quote or cand.evidence_quote
+                nli_verdict: NliVerdict | None = None
+                nli_model_id: str | None = None
+                if nli_gateway is not None:
+                    try:
+                        nli_res = verify_entailment_nli(
+                            nli_gateway,
+                            db=db,
+                            source_id=src.source_id,
+                            quote=matched_quote,
+                            claim_text=cand.claim_text,
+                            epistemic_mode=cand.epistemic_mode,
+                            attribution=cand.attribution,
+                            qualifier=cand.qualifier,
+                            sensitivity_level=src_sensitivity,
+                            extractor_model_id=call_res.model_id,
+                        )
+                    except BudgetExceededError:
+                        report.budget_stopped = True
+                        return
+                    except (RuntimeError, ValueError, OSError) as exc:
+                        source_had_error = True
+                        report.errors.append({"source_id": src.source_id, "error": str(exc)})
+                        _upsert_pipeline_stage(
+                            db,
+                            source_id=src.source_id,
+                            stage="nli_verified",
+                            status="failed",
+                            now_iso=format_utc_iso(service.clock()),
+                            error=str(exc),
+                        )
+                        break
+
+                    if not nli_res.passed:
+                        report.nli_rejected_claims += 1
+                        report.rejected_garbage.append(
+                            {
+                                "source_id": src.source_id,
+                                "segment_id": seg.segment_id,
+                                "claim_text": cand.claim_text,
+                                "bad_quote": matched_quote,
+                                "nli_verdict": nli_res.verdict.value,
+                                "nli_model_id": nli_res.model_id,
+                                "reason": nli_res.rejected_reason or "nli_rejected",
+                            }
+                        )
+                        continue
+                    nli_verdict = nli_res.verdict
+                    nli_model_id = nli_res.model_id
+                    report.nli_verified_claims += 1
 
                 author_ref = (
                     "user" if seg.voice == AuthorVoice.USER else f"source:{src.source_id}"
@@ -383,11 +563,13 @@ def _process_store_sources(
                     claim_id=claim.claim_id,
                     source_id=src.source_id,
                     segment_id=seg.segment_id,
-                    quote=qres.matched_quote or cand.evidence_quote,
+                    quote=matched_quote,
                     char_start=qres.char_start,
                     char_end=qres.char_end,
                     is_primary=True,
                     source_origin=src.source_origin,
+                    nli_verdict=nli_verdict,
+                    nli_model_id=nli_model_id,
                     verified_at=now,
                 )
                 store.propose_claim(claim, evidence, actor_id=sleep_actor_id)
@@ -402,6 +584,26 @@ def _process_store_sources(
             _upsert_pipeline_stage(
                 db, source_id=src.source_id, stage="quote_verified", status="done", now_iso=done_iso
             )
+            if nli_gateway is not None:
+                ok = _verify_pending_source_evidences(
+                    service,
+                    store=store,
+                    src=src,
+                    nli_gateway=nli_gateway,
+                    sleep_actor_id=sleep_actor_id,
+                    src_sensitivity=src_sensitivity,
+                    report=report,
+                )
+                if report.budget_stopped:
+                    return
+                if ok:
+                    _upsert_pipeline_stage(
+                        db,
+                        source_id=src.source_id,
+                        stage="nli_verified",
+                        status="done",
+                        now_iso=format_utc_iso(service.clock()),
+                    )
             report.extracted_sources += 1
 
 
@@ -410,13 +612,17 @@ def run_sleep(
     *,
     gateway: LLMGateway,
     embedder: Embedder,
+    nli_gateway: NLIGateway | None = None,
     sleep_actor_id: str = "sleep_worker",
     box_id: str | None = None,
     max_claims: int | None = None,
     max_retries: int | None = None,
 ) -> SleepRunReport:
-    """Exécute les étapes 1 à 5 du Sleep (Jalon 2 : sans NLI) de façon bornée et idempotente."""
+    """Exécute les étapes 1 à 6 du Sleep (avec NLI inter-familles) de façon bornée et idempotente."""
     report = SleepRunReport()
+    effective_nli: NLIGateway | None = (
+        nli_gateway if nli_gateway is not None else (gateway if isinstance(gateway, NLIGateway) else None)
+    )
     effective_max_claims = (
         service.settings.sleep_max_claims_per_run if max_claims is None else max_claims
     )
@@ -434,6 +640,7 @@ def run_sleep(
             service,
             store=target_store,
             gateway=gateway,
+            nli_gateway=effective_nli,
             embedder=embedder,
             sleep_actor_id=sleep_actor_id,
             sensitive_box_slug=box_row.slug if (box_row and box_row.is_sensitive) else None,
@@ -448,6 +655,7 @@ def run_sleep(
         service,
         store=service.store,
         gateway=gateway,
+        nli_gateway=effective_nli,
         embedder=embedder,
         sleep_actor_id=sleep_actor_id,
         sensitive_box_slug=None,
@@ -475,6 +683,7 @@ def run_sleep(
                 service,
                 store=silo_store,
                 gateway=gateway,
+                nli_gateway=effective_nli,
                 embedder=embedder,
                 sleep_actor_id=sleep_actor_id,
                 sensitive_box_slug=box_row.slug,

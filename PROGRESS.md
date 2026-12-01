@@ -10,7 +10,7 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
 | :--- | :--- | :--- | :--- |
 | **Phase 1A — Jalon 1 (v1.2.1)** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden & Propriété | ✅ **Validé (100 %)** | 27 / 27 passés |
 | **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride, Sleep sans NLI, 3 canaux, CLI, ~50 questions) | ✅ **Validé (100 %)** | 39 / 39 passés |
-| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | ⏳ Prêt à démarrer | — |
+| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | 🔄 En cours (Étape 3.1 ✅) | 43 / 43 passés |
 | **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 | — |
 | **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle` ($K \le 3$), Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Guidé par l'usage réel | — |
 
@@ -72,6 +72,16 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
 
 ---
 
-## ⏳ Prochain Jalon — Jalon 3 (v1.2.1 §10.3 $\rightarrow$ Débloque la Bascule Partie 2)
+## 🔄 Jalon 3 — MCP, NLI inter-familles, `fetch_source`, Hook & Backup (v1.2.1 §10.3)
 
-* `verifiers.py` (juge NLI inter-familles avec support explicite Darija/Arabizi), `ssrf_guard.py` + `fetch_source`, `mcp_server.py` (`FastMCP`), `api.py` (`resolve_validation` hors MCP), `hooks/claude_code.py` (parsing `content[]`, zéro LLM), `report_usage` anti-inflation (`assembly_id`), `box_bindings`, `backup.py` (`brain backup` via `.backup()` / `VACUUM INTO`).
+### Étapes réalisées
+* **Étape 3.1 — Juge NLI inter-familles (Sleep étape 6) & `fetch_source` anti-SSRF** ✅ :
+  * [src/brain/config.py](src/brain/config.py), [src/brain/pipelines/llm_gateway.py](src/brain/pipelines/llm_gateway.py) & [src/brain/pipelines/verifiers.py](src/brain/pipelines/verifiers.py) : `verify_entailment_nli()`, contrôle strict de famille distincte (`get_model_family`), juge NLI local obligatoire sur sources/boxes `sensitive` (`ollama/llama3.1:8b`), vérification modalité + attribution et support explicite Darija/Arabizi $\leftrightarrow$ FR/EN, persistance dans `CLAIM_PROPOSED` / `EVIDENCE_VERIFIED` et suivi `llm_usage` (`sleep_nli`).
+  * [src/brain/pipelines/sleep.py](src/brain/pipelines/sleep.py) : intégration de l'étape 6 (rejet des claims `neutral`/`contradicts` au Sleep + backfill des preuves en attente + stage `nli_verified`).
+  * [src/brain/security/ssrf_guard.py](src/brain/security/ssrf_guard.py), [src/brain/pipelines/ingestion.py](src/brain/pipelines/ingestion.py) & [src/brain/interfaces/cli.py](src/brain/interfaces/cli.py) : `fetch_source(url)` + CLI `brain fetch` avec épinglage IP post-DNS (`Host` + SNI HTTPS), re-validation à chaque redirection, blocage IPv4 privées/CGNAT/link-local/metadata et IPv6 locales/ULA/mappées `::ffff:0:0/96`, ports `80`/`443` uniquement, limite **5 Mo** post-décompression, scanner de secrets et `trust_tier='unverified_web'` ([src/brain/domain/ontology.py](src/brain/domain/ontology.py)).
+  * Tests [tests/test_nli_and_ssrf_fetch.py](tests/test_nli_and_ssrf_fetch.py) : **43/43 tests passés**.
+
+### Prochaines étapes (Jalon 3)
+* **Étape 3.2** : Hook Claude Code (`content[]`, zéro LLM), `box_bindings` & `brain backup` (`.backup()` / `VACUUM INTO`).
+* **Étape 3.3** : Serveur `FastMCP` (`mcp_server.py`), `report_usage` anti-inflation (`assembly_id`) & Canal humain (`api.py`).
+* **Étape 3.4** : Tests adversariaux, restauration backup & Évals Jalon 3 (`1, 2, 5, 7, 9, 13, 15, 17`).
