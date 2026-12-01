@@ -51,6 +51,7 @@ from brain.retrieval.working_memory import WorkingMemoryResult, assemble_working
 from brain.security.secrets_scanner import scan_and_handle_secrets
 from brain.storage.database import (
     ActorRow,
+    BoxBindingRow,
     BoxRow,
     DatabaseManager,
     RelationRow,
@@ -98,11 +99,12 @@ class BrainService:
     def register_actor(self, actor: Actor, *, by_actor_id: str | None = None) -> MemoryEvent:
         return self.store.register_actor(actor, by_actor_id=by_actor_id)
 
-    def ensure_default_actors(self) -> None:
-        """Enregistre `user:cli` et `sleep_worker` s'ils n'existent pas encore (bootstrap CLI)."""
+    def ensure_default_actors(self, *, include_hook: bool = True) -> None:
+        """Enregistre `user:cli`, `sleep_worker` et optionnellement `hook:claude_code` s'ils sont absents."""
         with self.db.session() as session:
             has_user = session.get(ActorRow, "user:cli") is not None
             has_sleep = session.get(ActorRow, "sleep_worker") is not None
+            has_hook = session.get(ActorRow, "hook:claude_code") is not None
         if not has_user:
             self.register_actor(
                 Actor(
@@ -118,6 +120,17 @@ class BrainService:
                 Actor(
                     actor_id="sleep_worker",
                     actor_kind=ActorKind.SYSTEM,
+                    created_at=self.clock(),
+                ),
+                by_actor_id="user:cli",
+            )
+        if include_hook and not has_hook:
+            self.register_actor(
+                Actor(
+                    actor_id="hook:claude_code",
+                    actor_kind=ActorKind.TRUSTED_HOOK,
+                    may_write_user_voice=True,
+                    may_resolve=False,
                     created_at=self.clock(),
                 ),
                 by_actor_id="user:cli",
@@ -553,6 +566,13 @@ class BrainService:
             escalation_threshold=self.settings.exposure_escalation_threshold,
         )
 
+    @staticmethod
+    def normalize_binding_value(binding_type: str, binding_value: str) -> str:
+        """Normalise une valeur de liaison (`repo_path` résolu POSIX, sinon trim strict)."""
+        if binding_type == "repo_path":
+            return Path(binding_value).resolve().as_posix()
+        return binding_value.strip()
+
     def bind_box(
         self,
         box_id: str,
@@ -561,12 +581,64 @@ class BrainService:
         binding_value: str,
         actor_id: str,
     ) -> MemoryEvent:
+        normalized = self.normalize_binding_value(binding_type, binding_value)
         binding = BoxBinding(
             box_id=box_id,
             binding_type=binding_type,
-            binding_value=binding_value,
+            binding_value=normalized,
         )
         return self.store.bind_box(binding, actor_id=actor_id)
+
+    def resolve_box_by_binding(self, binding_type: str, binding_value: str) -> BoxRow | None:
+        """Résout une Box active/refroidie depuis un binding (avec remontée parent pour `repo_path`)."""
+        norm = self.normalize_binding_value(binding_type, binding_value)
+        candidates = [norm]
+        if binding_type == "repo_path":
+            for parent in Path(norm).parents:
+                p_str = parent.as_posix()
+                if p_str not in candidates:
+                    candidates.append(p_str)
+
+        with self.db.session() as session:
+            rows = list(
+                session.execute(
+                    select(BoxBindingRow).where(BoxBindingRow.binding_type == binding_type)
+                )
+                .scalars()
+                .all()
+            )
+            by_val = {r.binding_value: r.box_id for r in rows}
+            for cand in candidates:
+                matched_box_id = by_val.get(cand)
+                if matched_box_id is None:
+                    continue
+                box_row = session.get(BoxRow, matched_box_id)
+                if box_row is not None and box_row.status not in (
+                    BoxStatus.ARCHIVED.value,
+                    BoxStatus.DELETED.value,
+                    BoxStatus.PURGED.value,
+                ):
+                    return box_row
+        return None
+
+    def list_box_bindings(self, box_id: str | None = None) -> list[BoxBinding]:
+        """Liste les liaisons `box_bindings` enregistrées."""
+        with self.db.session() as session:
+            stmt = select(BoxBindingRow).order_by(
+                BoxBindingRow.binding_type.asc(), BoxBindingRow.binding_value.asc()
+            )
+            if box_id is not None:
+                stmt = stmt.where(BoxBindingRow.box_id == box_id)
+            rows = list(session.execute(stmt).scalars().all())
+        return [
+            BoxBinding(
+                binding_id=r.binding_id,
+                box_id=r.box_id,
+                binding_type=r.binding_type,
+                binding_value=r.binding_value,
+            )
+            for r in rows
+        ]
 
     def record_source_dependency(
         self, dependency: SourceDependency, *, actor_id: str, box_id: str | None = None

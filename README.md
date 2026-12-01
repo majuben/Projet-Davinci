@@ -37,7 +37,7 @@ Livraison en **Phase 1A (Core-MVP, Jalons 1 à 3)** $\rightarrow$ **Bascule vers
 | :--- | :--- | :--- |
 | **Phase 1A — Jalon 1** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden & Propriété | ✅ **Terminé (`27/27` tests)** |
 | **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride Qwen3/FTS5/vec, Sleep minimal, 3 canaux + CLI + ~50 questions) | ✅ **Terminé (`39/39` tests)** |
-| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code, `brain backup` | 🔄 En cours (Étape 3.1 ✅ — `43/43` tests) |
+| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code, `brain backup` | 🔄 En cours (Étapes 3.1–3.2 ✅ — `46/46` tests) |
 | **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 |
 | **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle`, Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Piloté par l'usage |
 
@@ -65,7 +65,7 @@ Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vaul
 ### Utilisation CLI (`brain`) & vérifications
 
 ```powershell
-# Aperçu des commandes CLI disponibles (capture | import | sleep | ask)
+# Aperçu des commandes CLI disponibles (capture | import | fetch | sleep | ask | bind-box | hook-claude | backup | restore)
 .\.venv\Scripts\brain.exe --help
 
 # Suite de tests complète (Jalon 1 + Jalon 2)
@@ -96,8 +96,9 @@ Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vaul
 │   ├── security/                      # auth.py (clés API), secrets_scanner.py, ssrf_guard.py (anti-SSRF)
 │   ├── retrieval/                     # embedder.py (Qwen3/Hash), hybrid_search.py (FTS5 + vec + RRF), working_memory.py (3 canaux)
 │   ├── pipelines/                     # ingestion.py (import/fetch), llm_gateway.py, verifiers.py (citation + NLI), sleep.py
-│   ├── interfaces/                    # cli.py (brain capture | import | fetch | sleep | ask)
-│   └── storage/                       # database.py, event_store.py, vault_fs.py, segmenter.py
+│   ├── hooks/                         # claude_code.py (parsing content[], zéro LLM, rédaction secrets)
+│   ├── interfaces/                    # cli.py (capture, import, fetch, sleep, ask, bind-box, hook-claude, backup, restore)
+│   └── storage/                       # database.py, event_store.py, vault_fs.py, segmenter.py, backup.py
 └── evals/datasets/                    # Jeu de référence initial (50 questions FR/EN/Darija + abstention)
 └── tests/
     ├── fixtures/golden_events_v1.jsonl
@@ -105,6 +106,7 @@ Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vaul
     ├── test_database_schema.py
     ├── test_domain.py
     ├── test_event_store.py
+    ├── test_hook_and_backup.py
     ├── test_hybrid_search.py
     ├── test_nli_and_ssrf_fetch.py
     ├── test_replay_and_golden.py

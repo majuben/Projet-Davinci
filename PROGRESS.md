@@ -10,7 +10,7 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
 | :--- | :--- | :--- | :--- |
 | **Phase 1A — Jalon 1 (v1.2.1)** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden & Propriété | ✅ **Validé (100 %)** | 27 / 27 passés |
 | **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride, Sleep sans NLI, 3 canaux, CLI, ~50 questions) | ✅ **Validé (100 %)** | 39 / 39 passés |
-| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | 🔄 En cours (Étape 3.1 ✅) | 43 / 43 passés |
+| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | 🔄 En cours (Étapes 3.1–3.2 ✅) | 46 / 46 passés |
 | **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 | — |
 | **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle` ($K \le 3$), Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Guidé par l'usage réel | — |
 
@@ -80,8 +80,12 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
   * [src/brain/pipelines/sleep.py](src/brain/pipelines/sleep.py) : intégration de l'étape 6 (rejet des claims `neutral`/`contradicts` au Sleep + backfill des preuves en attente + stage `nli_verified`).
   * [src/brain/security/ssrf_guard.py](src/brain/security/ssrf_guard.py), [src/brain/pipelines/ingestion.py](src/brain/pipelines/ingestion.py) & [src/brain/interfaces/cli.py](src/brain/interfaces/cli.py) : `fetch_source(url)` + CLI `brain fetch` avec épinglage IP post-DNS (`Host` + SNI HTTPS), re-validation à chaque redirection, blocage IPv4 privées/CGNAT/link-local/metadata et IPv6 locales/ULA/mappées `::ffff:0:0/96`, ports `80`/`443` uniquement, limite **5 Mo** post-décompression, scanner de secrets et `trust_tier='unverified_web'` ([src/brain/domain/ontology.py](src/brain/domain/ontology.py)).
   * Tests [tests/test_nli_and_ssrf_fetch.py](tests/test_nli_and_ssrf_fetch.py) : **43/43 tests passés**.
+* **Étape 3.2 — Hook Claude Code (`content[]`, zéro LLM), `box_bindings` & `brain backup`** ✅ :
+  * [src/brain/hooks/claude_code.py](src/brain/hooks/claude_code.py) : parseur déterministe (**0 LLM**) des tableaux `content[]` JSONL classant `tool_result` sous `role='user'` en `tool_output`/`augmented` (extrait borné + taille + SHA-256), suppression `<system-reminder>` / balises injectées, neutralisation des marqueurs `## [USER]`, rédaction tracée `[REDACTED_SECRET]` + `SECRET_REDACTED`, enregistrement `git_commit`, déduplication par `session_buffer`.
+  * [src/brain/core/service.py](src/brain/core/service.py) : normalisation `repo_path`, `resolve_box_by_binding()` (avec remontée de dossier parent) & `list_box_bindings()` (routage automatique vers silos sensibles inclus).
+  * [src/brain/storage/backup.py](src/brain/storage/backup.py) & [src/brain/interfaces/cli.py](src/brain/interfaces/cli.py) : `create_backup()` / `restore_backup()` via SQLite `.backup()` ou `VACUUM INTO` (`brain.db` + `box_*.sqlite` + Vault + `manifest.json` SHA-256 + `PRAGMA integrity_check`) et commandes CLI `brain bind-box | hook-claude | backup | restore`.
+  * Tests [tests/test_hook_and_backup.py](tests/test_hook_and_backup.py) : **46/46 tests passés**.
 
 ### Prochaines étapes (Jalon 3)
-* **Étape 3.2** : Hook Claude Code (`content[]`, zéro LLM), `box_bindings` & `brain backup` (`.backup()` / `VACUUM INTO`).
 * **Étape 3.3** : Serveur `FastMCP` (`mcp_server.py`), `report_usage` anti-inflation (`assembly_id`) & Canal humain (`api.py`).
 * **Étape 3.4** : Tests adversariaux, restauration backup & Évals Jalon 3 (`1, 2, 5, 7, 9, 13, 15, 17`).

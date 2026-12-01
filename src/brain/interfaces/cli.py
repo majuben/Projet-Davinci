@@ -16,10 +16,12 @@ from brain.domain.ontology import (
     DomainSensitivity,
     SourceType,
 )
+from brain.hooks.claude_code import ingest_claude_code_session
 from brain.pipelines.ingestion import fetch_source, import_local
 from brain.pipelines.llm_gateway import LiteLLMGateway
 from brain.pipelines.sleep import run_sleep
 from brain.retrieval.embedder import DeterministicHashEmbedder, Embedder, FastEmbedder
+from brain.storage.backup import create_backup, restore_backup
 from brain.storage.database import BoxRow
 
 app = typer.Typer(
@@ -275,6 +277,105 @@ def ask_cmd(
         typer.echo(res.wrapped_payload)
     finally:
         svc.close()
+
+
+@app.command("bind-box")
+def bind_box_cmd(
+    slug: Annotated[str, typer.Argument(help="Slug de la Box à lier.")],
+    binding_value: Annotated[str, typer.Argument(help="Chemin du dépôt ou identifiant de liaison.")],
+    binding_type: Annotated[
+        str,
+        typer.Option("--type", help="Type de liaison (repo_path, telegram_thread, cli_default)."),
+    ] = "repo_path",
+    sensitive: Annotated[
+        bool, typer.Option("--sensitive", help="Si création auto de Box, marque la Box sensible.")
+    ] = False,
+) -> None:
+    """Lie un dépôt ou canal à une Box dans `box_bindings`."""
+    settings = get_settings()
+    svc = BrainService(settings)
+    try:
+        svc.ensure_default_actors()
+        box_id = _resolve_box_id(svc, slug, create_if_missing=True, is_sensitive=sensitive)
+        assert box_id is not None
+        svc.bind_box(
+            box_id,
+            binding_type=binding_type,
+            binding_value=binding_value,
+            actor_id="user:cli",
+        )
+        typer.echo(f"Box '{slug}' liée ({binding_type}={binding_value}).")
+    finally:
+        svc.close()
+
+
+@app.command("hook-claude")
+def hook_claude_cmd(
+    transcript_path: Annotated[
+        Path, typer.Argument(help="Chemin vers le transcript JSONL Claude Code.")
+    ],
+    box: Annotated[str | None, typer.Option("--box", help="Slug explicite de la Box.")] = None,
+    repo_path: Annotated[
+        Path | None, typer.Option("--repo", help="Chemin du dépôt Git pour résolution box_bindings.")
+    ] = None,
+    sensitive: Annotated[
+        bool, typer.Option("--sensitive", help="Marque la session comme sensible.")
+    ] = False,
+) -> None:
+    """Capture un transcript JSONL Claude Code (0 LLM, `content[]` + rédaction secrets)."""
+    settings = get_settings()
+    svc = BrainService(settings)
+    try:
+        svc.ensure_default_actors(include_hook=True)
+        box_id = _resolve_box_id(svc, box, create_if_missing=True, is_sensitive=sensitive)
+        sens = DomainSensitivity.SENSITIVE if sensitive else DomainSensitivity.NORMAL
+        res = ingest_claude_code_session(
+            svc,
+            transcript_path,
+            box_id=box_id,
+            repo_path=repo_path,
+            sensitivity_level=sens,
+        )
+        if res.deduplicated:
+            typer.echo(f"Session déjà à jour : source_id={res.source.source_id}")
+        else:
+            typer.echo(
+                f"Hook Claude Code figé L0 : source_id={res.source.source_id}, "
+                f"segments={len(res.segments)}, user={res.parsed.user_turn_count}, "
+                f"assistant={res.parsed.assistant_turn_count}, tool_result={res.parsed.tool_result_count}, "
+                f"commit={res.git_commit or 'none'}"
+            )
+    finally:
+        svc.close()
+
+
+@app.command("backup")
+def backup_cmd(
+    destination: Annotated[Path, typer.Argument(help="Répertoire cible de la sauvegarde.")],
+    vacuum: Annotated[
+        bool, typer.Option("--vacuum", help="Utilise SQLite `VACUUM INTO` au lieu de `.backup()`.")
+    ] = False,
+) -> None:
+    """Sauvegarde atomique de `brain.db`, des silos sensibles `box_*.sqlite` et du Vault."""
+    settings = get_settings()
+    manifest = create_backup(settings, destination, use_vacuum=vacuum)
+    typer.echo(
+        f"Sauvegarde OK ({manifest.method}) -> {manifest.backup_dir} "
+        f"| silos={len(manifest.sensitive_silos)}, vault_files={manifest.vault_file_count}"
+    )
+
+
+@app.command("restore")
+def restore_cmd(
+    backup_dir: Annotated[Path, typer.Argument(help="Répertoire contenant `manifest.json`.")],
+) -> None:
+    """Restaure une sauvegarde et vérifie `PRAGMA integrity_check` sur chaque base."""
+    settings = get_settings()
+    report = restore_backup(backup_dir, settings, verify_integrity=True)
+    typer.echo(
+        f"Restauration OK -> {report.restored_db_path} "
+        f"| silos={len(report.restored_silos)}, integrity_ok={report.integrity_ok}"
+    )
 
 
 class _NoOpGateway:

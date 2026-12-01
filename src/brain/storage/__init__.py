@@ -1,5 +1,13 @@
 """Couche de persistance v1.2.1 : SQLite WAL, Event Store et Vault Obsidian L0."""
 
+from brain.storage.backup import (
+    BackupError,
+    BackupManifest,
+    RestoreReport,
+    create_backup,
+    restore_backup,
+    sqlite_backup_file,
+)
 from brain.storage.database import (
     ActorRow,
     Base,
@@ -50,6 +58,8 @@ from brain.storage.vault_fs import (
 
 __all__ = [
     "ActorRow",
+    "BackupError",
+    "BackupManifest",
     "Base",
     "BoxBindingRow",
     "BoxRow",
@@ -72,6 +82,7 @@ __all__ = [
     "LearningStateRow",
     "MemoryEventRow",
     "RelationRow",
+    "RestoreReport",
     "SessionBufferRow",
     "SourceChunkRow",
     "SourceDependencyRow",
@@ -84,11 +95,14 @@ __all__ = [
     "VaultIntegrityError",
     "VaultManager",
     "chunk_l0_segments",
+    "create_backup",
     "create_db_engine",
     "find_frontmatter_end",
     "normalize_l0_text",
     "read_utf8_exact",
+    "restore_backup",
     "segment_l0_markdown",
     "sha256_bytes",
     "sha256_file",
+    "sqlite_backup_file",
 ]
