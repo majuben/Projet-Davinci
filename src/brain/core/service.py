@@ -45,6 +45,9 @@ from brain.domain.ontology import (
     generate_uuidv7,
     utc_now,
 )
+from brain.retrieval.embedder import Embedder
+from brain.retrieval.hybrid_search import index_claim
+from brain.retrieval.working_memory import WorkingMemoryResult, assemble_working_memory
 from brain.security.secrets_scanner import scan_and_handle_secrets
 from brain.storage.database import (
     ActorRow,
@@ -79,6 +82,7 @@ class BrainService:
         self.store = EventStore(self.db, clock=clock)
         self.vault = VaultManager(settings, clock=clock)
         self._silos: dict[str, tuple[DatabaseManager, EventStore]] = {}
+        self._assemblies: dict[str, set[str]] = {}
 
     def close(self) -> None:
         """Ferme proprement `brain.db` et tous les silos SQLite sensibles ouverts."""
@@ -93,6 +97,31 @@ class BrainService:
 
     def register_actor(self, actor: Actor, *, by_actor_id: str | None = None) -> MemoryEvent:
         return self.store.register_actor(actor, by_actor_id=by_actor_id)
+
+    def ensure_default_actors(self) -> None:
+        """Enregistre `user:cli` et `sleep_worker` s'ils n'existent pas encore (bootstrap CLI)."""
+        with self.db.session() as session:
+            has_user = session.get(ActorRow, "user:cli") is not None
+            has_sleep = session.get(ActorRow, "sleep_worker") is not None
+        if not has_user:
+            self.register_actor(
+                Actor(
+                    actor_id="user:cli",
+                    actor_kind=ActorKind.HUMAN_CHANNEL,
+                    may_write_user_voice=True,
+                    may_resolve=True,
+                    created_at=self.clock(),
+                )
+            )
+        if not has_sleep:
+            self.register_actor(
+                Actor(
+                    actor_id="sleep_worker",
+                    actor_kind=ActorKind.SYSTEM,
+                    created_at=self.clock(),
+                ),
+                by_actor_id="user:cli",
+            )
 
     def revoke_actor_key(self, target_actor_id: str, *, actor_id: str) -> MemoryEvent:
         return self.store.revoke_actor_key(target_actor_id, actor_id=actor_id)
@@ -544,3 +573,44 @@ class BrainService:
     ) -> MemoryEvent:
         target_store, _ = self._get_store_for_box(box_id)
         return target_store.record_source_dependency(dependency, actor_id=actor_id)
+
+    # ------------------------------------------------------------------
+    # Mémoire de Travail Niveau 1 (zéro LLM)
+    # ------------------------------------------------------------------
+
+    def assemble_working_memory(
+        self,
+        query: str,
+        embedder: Embedder,
+        *,
+        active_box_id: str | None = None,
+        token_budget: int | None = None,
+    ) -> WorkingMemoryResult:
+        """Assemble les 3 canaux Niveau 1 et mémorise `(assembly_id -> served_claim_ids)`."""
+        target_store, box_row = self._get_store_for_box(active_box_id)
+        if box_row and box_row.is_sensitive:
+            self._sync_actor_to_silo(target_store, "sleep_worker")
+
+        budget = (
+            self.settings.working_memory_token_budget
+            if token_budget is None
+            else token_budget
+        )
+        result = assemble_working_memory(
+            target_store.db,
+            target_store,
+            query,
+            embedder,
+            active_box_id=active_box_id,
+            token_budget=budget,
+            escalation_threshold=self.settings.exposure_escalation_threshold,
+            clock=self.clock,
+        )
+        self._assemblies[result.assembly_id] = set(result.served_claim_ids)
+        return result
+
+    def index_claim(
+        self, claim_id: str, embedder: Embedder, *, box_id: str | None = None
+    ) -> bool:
+        target_store, _ = self._get_store_for_box(box_id)
+        return index_claim(target_store.db, claim_id, embedder, clock=self.clock)

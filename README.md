@@ -36,8 +36,8 @@ Livraison en **Phase 1A (Core-MVP, Jalons 1 à 3)** $\rightarrow$ **Bascule vers
 | Phase / Jalon | Périmètre | Statut |
 | :--- | :--- | :--- |
 | **Phase 1A — Jalon 1** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden & Propriété | ✅ **Terminé (`27/27` tests)** |
-| **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride, Sleep minimal, 3 canaux + CLI) | 🔄 **En cours** (Étapes 2.1–2.3 ✅, `36/36` tests) |
-| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code, `brain backup` | ⏳ À venir |
+| **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride Qwen3/FTS5/vec, Sleep minimal, 3 canaux + CLI + ~50 questions) | ✅ **Terminé (`39/39` tests)** |
+| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code, `brain backup` | ⏳ Prochaine étape |
 | **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 |
 | **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle`, Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Piloté par l'usage |
 
@@ -59,13 +59,16 @@ python -m venv .venv
 ```
 
 ### Configuration (optionnelle)
-Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vault/`, `vault-sensitive/`, `brain.db`).
-> Aucune clé API LLM n'est requise pour le Jalon 1.
+Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vault/`, `vault-sensitive/`, `brain.db`) et vos clés LLM pour `brain sleep`.
+> Aucune clé API LLM n'est requise pour lancer la suite `pytest` ou utiliser `brain capture`, `brain import` et `brain ask`.
 
-### Lancer les tests, le linter & les migrations
+### Utilisation CLI (`brain`) & vérifications
 
 ```powershell
-# Suite de tests complète (inclut test de propriété & corpus golden v1)
+# Aperçu des commandes CLI disponibles (capture | import | sleep | ask)
+.\.venv\Scripts\brain.exe --help
+
+# Suite de tests complète (Jalon 1 + Jalon 2)
 .\.venv\Scripts\pytest.exe
 
 # Vérification du code (Ruff)
@@ -91,17 +94,23 @@ Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vaul
 │   ├── core/service.py                # BrainService : couche métier pure
 │   ├── domain/                        # ontology.py, state_machine.py, models.py
 │   ├── security/                      # auth.py (clés API), secrets_scanner.py
-│   ├── retrieval/                     # embedder.py (Qwen3/Hash), hybrid_search.py (FTS5 + vec + RRF)
+│   ├── retrieval/                     # embedder.py (Qwen3/Hash), hybrid_search.py (FTS5 + vec + RRF), working_memory.py (3 canaux)
 │   ├── pipelines/                     # ingestion.py, llm_gateway.py, verifiers.py, sleep.py
+│   ├── interfaces/                    # cli.py (brain capture | import | sleep | ask)
 │   └── storage/                       # database.py, event_store.py, vault_fs.py, segmenter.py
+└── evals/datasets/                    # Jeu de référence initial (50 questions FR/EN/Darija + abstention)
 └── tests/
     ├── fixtures/golden_events_v1.jsonl
     ├── test_config.py
     ├── test_database_schema.py
     ├── test_domain.py
     ├── test_event_store.py
+    ├── test_hybrid_search.py
     ├── test_replay_and_golden.py
-    └── test_vault_and_milestone1.py
+    ├── test_security_and_ingestion.py
+    ├── test_sleep_pipeline.py
+    ├── test_vault_and_milestone1.py
+    └── test_working_memory_and_cli.py
 ```
 
 ---

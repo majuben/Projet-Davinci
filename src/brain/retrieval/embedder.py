@@ -13,6 +13,17 @@ from brain.storage.database import DatabaseManager, EmbeddingModelRow
 
 # Unicode-aware : inclut lettres latines, chiffres (Arabizi 3/7/9) et script arabe
 _TOKEN_RE = re.compile(r"[^\W_]{2,}", re.UNICODE)
+_HASH_STOPWORDS = frozenset(
+    {
+        "le", "la", "les", "un", "une", "des", "du", "de", "et", "ou", "en",
+        "dans", "sur", "pour", "par", "avec", "sans", "est", "sont", "au", "aux",
+        "ce", "cet", "cette", "ces", "qui", "que", "quoi", "quel", "quelle",
+        "quels", "quelles", "comment", "pourquoi", "quand", "il", "elle", "on",
+        "the", "an", "and", "or", "in", "of", "to", "for", "with",
+        "is", "are", "was", "were", "what", "who", "how", "why", "when", "do",
+        "dyal", "men", "had",
+    }
+)
 
 
 def _fold_text(text: str) -> str:
@@ -74,7 +85,8 @@ class DeterministicHashEmbedder:
 
     def _embed_one(self, text: str) -> list[float]:
         folded = _fold_text(text)
-        tokens = _TOKEN_RE.findall(folded)
+        raw_tokens = _TOKEN_RE.findall(folded)
+        tokens = [t for t in raw_tokens if t not in _HASH_STOPWORDS] or raw_tokens
         features: list[str] = []
         for tok in tokens:
             features.append(f"w:{tok}")

@@ -9,8 +9,8 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
 | Phase / Jalon | Périmètre | Statut | Suite `pytest` |
 | :--- | :--- | :--- | :--- |
 | **Phase 1A — Jalon 1 (v1.2.1)** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden & Propriété | ✅ **Validé (100 %)** | 27 / 27 passés |
-| **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride, Sleep sans NLI, 3 canaux, CLI, ~50 questions) | 🔄 **En cours** (2.1–2.3 ✅, reste 2.4) | 36 / 36 passés |
-| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | ⏳ À venir | — |
+| **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride, Sleep sans NLI, 3 canaux, CLI, ~50 questions) | ✅ **Validé (100 %)** | 39 / 39 passés |
+| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | ⏳ Prêt à démarrer | — |
 | **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 | — |
 | **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle` ($K \le 3$), Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Guidé par l'usage réel | — |
 
@@ -64,5 +64,14 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
   * [src/brain/pipelines/sleep.py](src/brain/pipelines/sleep.py) : `run_sleep()` (étapes 1–5 : `freeze_to_l0`, `segment_and_chunk`, `select_for_extraction` respectant `passages_only`, `extract_claims`, `verify_quote_deterministic` avec max 2 retries puis `garbage`) + reprise `source_pipeline`.
   * Tests [tests/test_sleep_pipeline.py](tests/test_sleep_pipeline.py) (incluant Darija + Arabizi verbatim + `claim_text` FR) : **36/36 tests passés**.
 
-### Dernière étape du Jalon 2 (à venir)
-* **Étape 2.4** : `retrieval/working_memory.py` (3 canaux : Ancrage, Delta, Références + `<memory_data_<nonce>>` + `insufficient_evidence`), `interfaces/cli.py` (`brain capture | import | sleep | ask`), jeu initial de ~50 questions (`evals/datasets/`).
+* **Étape 2.4 — Mémoire de Travail (3 canaux), CLI & Jeu de référence** ✅ :
+  * [src/brain/retrieval/working_memory.py](src/brain/retrieval/working_memory.py) : `assemble_working_memory()` (zéro LLM, 3 canaux Ancrage / Delta / Références avec redistribution, `learning_note` marquée `unestablished`, `rotation_slot`, délimiteur `<memory_data_<nonce>>` avec échappement anti-injection, `exposure_telemetry` + `DIGEST_ESCALATED`, `requires_validation_before_action`, `insufficient_evidence` calibré avec filtrage stopwords).
+  * [src/brain/interfaces/cli.py](src/brain/interfaces/cli.py) : adaptateur Typer `brain capture | import | sleep | ask` (conversion en heure locale à l'affichage uniquement).
+  * [evals/datasets/reference_questions_v1.jsonl](evals/datasets/reference_questions_v1.jsonl) : jeu de 50 questions réelles (FR, EN, Darija/Arabizi, `passages_only`, isolation Box, abstention hors corpus).
+  * Tests [tests/test_working_memory_and_cli.py](tests/test_working_memory_and_cli.py) : **39/39 tests passés**.
+
+---
+
+## ⏳ Prochain Jalon — Jalon 3 (v1.2.1 §10.3 $\rightarrow$ Débloque la Bascule Partie 2)
+
+* `verifiers.py` (juge NLI inter-familles avec support explicite Darija/Arabizi), `ssrf_guard.py` + `fetch_source`, `mcp_server.py` (`FastMCP`), `api.py` (`resolve_validation` hors MCP), `hooks/claude_code.py` (parsing `content[]`, zéro LLM), `report_usage` anti-inflation (`assembly_id`), `box_bindings`, `backup.py` (`brain backup` via `.backup()` / `VACUUM INTO`).

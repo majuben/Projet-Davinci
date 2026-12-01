@@ -31,6 +31,17 @@ from brain.storage.segmenter import chunk_l0_segments
 from brain.storage.vault_fs import VaultManager
 
 _FTS_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_QUERY_STOPWORDS = frozenset(
+    {
+        "le", "la", "les", "un", "une", "des", "du", "de", "d", "et", "ou", "en",
+        "dans", "sur", "pour", "par", "avec", "sans", "est", "sont", "au", "aux",
+        "ce", "cet", "cette", "ces", "qui", "que", "quoi", "quel", "quelle",
+        "quels", "quelles", "comment", "pourquoi", "quand", "il", "elle", "on",
+        "the", "a", "an", "and", "or", "in", "of", "to", "for", "with",
+        "is", "are", "was", "were", "what", "who", "how", "why", "when", "do",
+        "dyal", "f", "w", "men", "mn", "had",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -68,6 +79,7 @@ class ClaimSearchHit:
     rrf_score: float
     fts_rank: int | None
     vec_rank: int | None
+    vec_distance: float | None = None
 
 
 @dataclass(frozen=True)
@@ -84,14 +96,17 @@ class PassageSearchHit:
     rrf_score: float
     fts_rank: int | None
     vec_rank: int | None
+    vec_distance: float | None = None
 
 
 def _build_fts_query(query: str) -> str | None:
-    """Construit une requête FTS5 sûre (OR entre tokens normalisés) sans erreur de syntaxe."""
+    """Construit une requête FTS5 sûre (OR entre tokens significatifs) sans erreur de syntaxe."""
     tokens = _FTS_TOKEN_RE.findall(query)
     if not tokens:
         return None
-    return " OR ".join(f'"{tok}"' for tok in dict.fromkeys(tokens))
+    meaningful = [t for t in tokens if t.lower() not in _QUERY_STOPWORDS and len(t) >= 2]
+    selected = meaningful or tokens
+    return " OR ".join(f'"{tok}"' for tok in dict.fromkeys(selected))
 
 
 def _serialize_vec(vec: list[float]) -> bytes:
@@ -398,10 +413,11 @@ def _run_fts_and_vec(
     fts_expr: str | None,
     query_vec: bytes,
     candidate_k: int,
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], dict[str, float]]:
     raw_conn = db.engine.raw_connection()
     fts_ids: list[str] = []
     vec_ids: list[str] = []
+    vec_distances: dict[str, float] = {}
     try:
         cur = raw_conn.cursor()
         if fts_expr:
@@ -421,9 +437,10 @@ def _run_fts_and_vec(
             (query_vec, candidate_k),
         ).fetchall()
         vec_ids = [r[0] for r in vec_rows]
+        vec_distances = {r[0]: float(r[1]) for r in vec_rows}
     finally:
         raw_conn.close()
-    return fts_ids, vec_ids
+    return fts_ids, vec_ids, vec_distances
 
 
 def _search_claims_lane(
@@ -437,7 +454,7 @@ def _search_claims_lane(
     limit: int,
     rrf_k: int,
 ) -> list[ClaimSearchHit]:
-    fts_ids, vec_ids = _run_fts_and_vec(
+    fts_ids, vec_ids, vec_distances = _run_fts_and_vec(
         db,
         fts_table="claims_fts",
         vec_table="claims_vec",
@@ -521,6 +538,7 @@ def _search_claims_lane(
                 rrf_score=score,
                 fts_rank=fr,
                 vec_rank=vr,
+                vec_distance=vec_distances.get(claim.claim_id),
             )
         )
         if len(hits) >= limit:
@@ -539,7 +557,7 @@ def _search_passages_lane(
     limit: int,
     rrf_k: int,
 ) -> list[PassageSearchHit]:
-    fts_ids, vec_ids = _run_fts_and_vec(
+    fts_ids, vec_ids, vec_distances = _run_fts_and_vec(
         db,
         fts_table="chunks_fts",
         vec_table="chunks_vec",
@@ -609,6 +627,7 @@ def _search_passages_lane(
                 rrf_score=score,
                 fts_rank=fr,
                 vec_rank=vr,
+                vec_distance=vec_distances.get(chunk.chunk_id),
             )
         )
         if len(hits) >= limit:

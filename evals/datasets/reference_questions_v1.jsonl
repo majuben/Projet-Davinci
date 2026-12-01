@@ -1,0 +1,50 @@
+{"id": "q01", "category": "anchorage", "lang": "fr", "query": "Pourquoi utiliser SQLite en mode WAL ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q02", "category": "anchorage", "lang": "fr", "query": "Comment fonctionne la séparation des voix user et augmented ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q03", "category": "anchorage", "lang": "fr", "query": "Quel format d'horodatage est utilisé dans memory_events ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q04", "category": "anchorage", "lang": "fr", "query": "Comment sont isolées les boxes sensibles ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q05", "category": "anchorage", "lang": "fr", "query": "Quelle normalisation s'applique avant SHA-256 ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q06", "category": "anchorage", "lang": "en", "query": "Why keep L0 source files immutable including YAML frontmatter?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q07", "category": "anchorage", "lang": "en", "query": "How does deterministic replay reconstruct SQLite state from JSONL?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q08", "category": "anchorage", "lang": "en", "query": "Why is resolve_validation kept outside MCP?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q09", "category": "anchorage", "lang": "darija", "query": "3lach khassna nbqaw 3la SQLite WAL f had l-projet ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q10", "category": "anchorage", "lang": "darija_ar", "query": "علاش خاصنا نحتافظو بالملفات الأصلية L0 ديما؟", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q11", "category": "delta", "lang": "fr", "query": "Quels embeddings locaux sont utilisés pour le multilingue ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q12", "category": "delta", "lang": "fr", "query": "Que propose la littérature sur les graphes épistémiques et tensions ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q13", "category": "delta", "lang": "fr", "query": "Comment fonctionne le scanner de secrets sur les hooks ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q14", "category": "delta", "lang": "en", "query": "How does RRF combine FTS5 BM25 and sqlite-vec rankings?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q15", "category": "delta", "lang": "fr", "query": "Que se passe-t-il après 2 échecs de vérification de citation ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q16", "category": "references", "lang": "fr", "query": "Que dit le manuel DDIA sur le journal append-only et les vues dérivées ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q17", "category": "references", "lang": "en", "query": "What does the book chapter explain about event sourcing projections?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q18", "category": "references", "lang": "fr", "query": "Pourquoi les livres sont-ils ingérés en passages_only par défaut ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q19", "category": "references", "lang": "fr", "query": "Comment sont conservés les binaires PDF originaux ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q20", "category": "references", "lang": "en", "query": "How are PDF passages chunked with overlap?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q21", "category": "isolation", "lang": "fr", "query": "Quelles décisions locales concernent le déploiement du projet 1GLink ?", "expected_in_corpus": true, "box": "work-1glink"}
+{"id": "q22", "category": "isolation", "lang": "fr", "query": "Quel est le principe global sur les sauvegardes chiffrées hors site ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q23", "category": "isolation", "lang": "fr", "query": "Quelle règle de trésorerie de sécurité est définie ?", "expected_in_corpus": true, "box": "study-finance"}
+{"id": "q24", "category": "tensions", "lang": "fr", "query": "Y a-t-il une contradiction entre Neo4j et SQLite WAL ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q25", "category": "agm", "lang": "fr", "query": "Comment la révision AGM propage needs_recheck sur depends_on ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q26", "category": "nogo", "lang": "fr", "query": "Quelles pistes ont été réfutées avec justification ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q27", "category": "security", "lang": "fr", "query": "Comment prévenir l'injection de prompt dans Working Memory ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q28", "category": "security", "lang": "fr", "query": "Comment éviter l'auto-citation d'un agent MCP ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q29", "category": "security", "lang": "en", "query": "How does upstream LLM routing avoid circular dependency on claims?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q30", "category": "telemetry", "lang": "fr", "query": "Quand l'événement DIGEST_ESCALATED est-il émis ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q31", "category": "darija", "lang": "darija", "query": "wach Qwen3-Embedding mzyan l darija w fr w en ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q32", "category": "darija", "lang": "darija", "query": "kifach nqdro n3awdo n-reconstruiw SQLite men JSONL ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q33", "category": "learning", "lang": "fr", "query": "Quelles notes d'apprentissage restent marquées non établies ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q34", "category": "backup", "lang": "fr", "query": "Pourquoi utiliser l'API SQLite .backup() plutôt que copier le fichier ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q35", "category": "cli", "lang": "fr", "query": "Comment importer un PDF local depuis le CLI ?", "expected_in_corpus": true, "box": "project-second-brain"}
+{"id": "q36", "category": "abstention", "lang": "fr", "query": "Quelle est la recette traditionnelle du tajine aux pruneaux et amandes ?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q37", "category": "abstention", "lang": "fr", "query": "À quelle heure part le prochain TGV Paris Lyon demain matin ?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q38", "category": "abstention", "lang": "en", "query": "Who won the 1994 FIFA World Cup final penalty shootout?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q39", "category": "abstention", "lang": "en", "query": "What is the boiling point of liquid nitrogen in Kelvin?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q40", "category": "abstention", "lang": "fr", "query": "Quel est le cours actuel de l'action LVMH à la Bourse de Paris ?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q41", "category": "abstention", "lang": "darija", "query": "chhal taman dyal maticha f souk lyoum f Casablanca ?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q42", "category": "abstention", "lang": "fr", "query": "Comment accorder une guitare flamenca en ré mineur ?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q43", "category": "abstention", "lang": "en", "query": "Describe the photosynthesis light-dependent reactions in chloroplasts.", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q44", "category": "abstention", "lang": "fr", "query": "Quelle pression faut-il mettre dans les pneus d'une Clio 5 ?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q45", "category": "abstention", "lang": "fr", "query": "Quels sont les ingrédients du tiramisu italien classique ?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q46", "category": "abstention", "lang": "en", "query": "How do you configure BGP peering on a Cisco IOS-XR router?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q47", "category": "abstention", "lang": "fr", "query": "Quel est le diamètre moyen de la planète Jupiter en kilomètres ?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q48", "category": "abstention", "lang": "darija", "query": "fin kayn ahsan restaurant dyal l-hout f Tanger ?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q49", "category": "abstention", "lang": "fr", "query": "Comment planter des tomates cerises sur un balcon exposé sud ?", "expected_in_corpus": false, "box": "project-second-brain"}
+{"id": "q50", "category": "abstention", "lang": "en", "query": "Explain Beethoven's Ninth Symphony orchestration in the fourth movement.", "expected_in_corpus": false, "box": "project-second-brain"}

@@ -28,3 +28,4 @@ htmlcov/
 
 # Vault Obsidian (dépôt Git séparé pour les données personnelles)
 vault/
+vault-sensitive/

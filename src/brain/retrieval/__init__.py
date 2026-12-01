@@ -15,6 +15,14 @@ from brain.retrieval.hybrid_search import (
     index_source_chunks,
     search_memory,
 )
+from brain.retrieval.working_memory import (
+    ValidationPromptItem,
+    WorkingMemoryClaimItem,
+    WorkingMemoryPassageItem,
+    WorkingMemoryResult,
+    WorkingMemoryTensionItem,
+    assemble_working_memory,
+)
 
 __all__ = [
     "ClaimSearchHit",
@@ -23,6 +31,12 @@ __all__ = [
     "FastEmbedder",
     "PassageSearchHit",
     "SearchFilters",
+    "ValidationPromptItem",
+    "WorkingMemoryClaimItem",
+    "WorkingMemoryPassageItem",
+    "WorkingMemoryResult",
+    "WorkingMemoryTensionItem",
+    "assemble_working_memory",
     "ensure_active_embedding_model",
     "index_all_claims",
     "index_claim",
