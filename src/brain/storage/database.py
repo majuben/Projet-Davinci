@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import sqlite_vec
 from sqlalchemy import (
     CheckConstraint,
     Float,
@@ -427,10 +428,14 @@ class LLMUsageRow(Base):
 
 
 def _configure_sqlite_pragmas(engine: Engine, *, enable_wal: bool) -> None:
-    """Active `foreign_keys=ON`, `busy_timeout=5000` et WAL sur chaque connexion SQLite."""
+    """Active `foreign_keys=ON`, `busy_timeout=5000`, `sqlite-vec` et WAL sur chaque connexion."""
 
     @event.listens_for(engine, "connect")
     def _on_connect(dbapi_connection, _connection_record) -> None:
+        dbapi_connection.enable_load_extension(True)
+        sqlite_vec.load(dbapi_connection)
+        dbapi_connection.enable_load_extension(False)
+
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON;")
         cursor.execute("PRAGMA busy_timeout=5000;")
@@ -478,6 +483,30 @@ class DatabaseManager:
     def init_schema(self) -> None:
         """Crée les 23 tables du schéma v1.2.1 si elles n'existent pas encore."""
         Base.metadata.create_all(self.engine)
+
+    def ensure_search_indexes(self, dim: int) -> None:
+        """Crée les tables virtuelles FTS5 (`claims_fts`, `chunks_fts`) et sqlite-vec (`claims_vec`, `chunks_vec`)."""
+        if dim <= 0:
+            raise ValueError("La dimension d'embedding doit être strictement positive.")
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS claims_fts "
+                "USING fts5(claim_id UNINDEXED, claim_text, evidence_quote, "
+                "tokenize='unicode61 remove_diacritics 2');"
+            )
+            conn.exec_driver_sql(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts "
+                "USING fts5(chunk_id UNINDEXED, source_id UNINDEXED, chunk_text, "
+                "tokenize='unicode61 remove_diacritics 2');"
+            )
+            conn.exec_driver_sql(
+                f"CREATE VIRTUAL TABLE IF NOT EXISTS claims_vec "
+                f"USING vec0(claim_id TEXT PRIMARY KEY, embedding float[{dim}] distance_metric=cosine);"
+            )
+            conn.exec_driver_sql(
+                f"CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec "
+                f"USING vec0(chunk_id TEXT PRIMARY KEY, embedding float[{dim}] distance_metric=cosine);"
+            )
 
     @contextmanager
     def session(self, *, immediate: bool = False) -> Iterator[Session]:

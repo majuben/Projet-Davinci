@@ -77,6 +77,43 @@ class BrainSettings(BaseSettings):
         ge=1,
         description="Seuil d'expositions sans décision déclenchant `DIGEST_ESCALATED`.",
     )
+    embedding_model: str = Field(
+        default="Qwen/Qwen3-Embedding-0.6B-Q",
+        description="Modèle d'embedding local multilingue FR/EN/Darija (fastembed).",
+    )
+    embedding_dim: int = Field(
+        default=1024,
+        ge=16,
+        description="Dimension des vecteurs d'embedding actifs.",
+    )
+    llm_extract_model: str = Field(
+        default="deepseek/deepseek-chat",
+        description="Modèle économique LiteLLM pour l'extraction sur sources `normal`.",
+    )
+    llm_sensitive_model: str = Field(
+        default="ollama/qwen2.5:7b",
+        description="Modèle local pour le routage amont des sources/boxes `sensitive` (§2.9).",
+    )
+    llm_nli_model: str = Field(
+        default="gemini/gemini-2.5-flash",
+        description="Modèle d'une autre famille pour le juge NLI inter-familles (Jalon 3+).",
+    )
+    sleep_budget_usd: float = Field(
+        default=0.50,
+        ge=0.0,
+        description="Plafond de coût USD par exécution du Sleep (§2.9).",
+    )
+    sleep_max_claims_per_run: int = Field(
+        default=50,
+        ge=1,
+        description="Nombre maximal de claims extraits par exécution du Sleep.",
+    )
+    sleep_max_quote_retries: int = Field(
+        default=2,
+        ge=0,
+        le=5,
+        description="Nombre maximal de retries en cas d'échec de citation exacte (§6.C).",
+    )
     source_type_priors: dict[str, float] = Field(
         default_factory=lambda: dict(DEFAULT_SOURCE_TYPE_PRIORS),
         description="Table de priors de fiabilité par type de source (§5.5.A).",

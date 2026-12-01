@@ -9,7 +9,7 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
 | Phase / Jalon | Périmètre | Statut | Suite `pytest` |
 | :--- | :--- | :--- | :--- |
 | **Phase 1A — Jalon 1 (v1.2.1)** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden & Propriété | ✅ **Validé (100 %)** | 27 / 27 passés |
-| **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride, Sleep sans NLI, 3 canaux, CLI, ~50 questions) | 🔄 **En cours** (2.1 ✅, reste 2.2–2.4) | 31 / 31 passés |
+| **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride, Sleep sans NLI, 3 canaux, CLI, ~50 questions) | 🔄 **En cours** (2.1–2.3 ✅, reste 2.4) | 36 / 36 passés |
 | **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | ⏳ À venir | — |
 | **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 | — |
 | **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle` ($K \le 3$), Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Guidé par l'usage réel | — |
@@ -51,7 +51,18 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
   * [src/brain/pipelines/ingestion.py](src/brain/pipelines/ingestion.py) : `import_local` (`.md`, `.txt`, `.pdf` via `pypdf`), archivage des binaires dans `vault/attachments/` (ou `vault-sensitive/<slug>/attachments/`), `extraction_policy = 'passages_only'` par défaut pour les livres/PDF.
   * Tests [tests/test_security_and_ingestion.py](tests/test_security_and_ingestion.py) : **31/31 tests passés**.
 
-### Prochaines étapes du Jalon 2
-* **Étape 2.2** : `retrieval/embedder.py` (versionné via `embedding_models` + `claim_embeddings`), tables virtuelles `FTS5` + `sqlite-vec` (`claims_fts`, `claims_vec`, `chunks_fts`, `chunks_vec`) & `retrieval/hybrid_search.py` (RRF `claims` + `passages`).
-* **Étape 2.3** : `pipelines/llm_gateway.py` (LiteLLM + routage amont par `sensitivity_level`), `pipelines/verifiers.py` (citation déterministe uniquement), `pipelines/sleep.py` (étapes 1–5).
-* **Étape 2.4** : `retrieval/working_memory.py` (3 canaux + `<memory_data_<nonce>>`), `interfaces/cli.py`, jeu initial de ~50 questions (`evals/datasets/`).
+* **Étape 2.2 — Indexation Hybride `FTS5` + `sqlite-vec` & Embedder versionné** ✅ :
+  * [src/brain/storage/database.py](src/brain/storage/database.py) : chargement automatique de `sqlite-vec` sur chaque connexion SQLite + `ensure_search_indexes(dim)` créant `claims_fts`, `chunks_fts` (`unicode61 remove_diacritics 2`) et `claims_vec`, `chunks_vec` (`vec0` cosinus).
+  * [src/brain/retrieval/embedder.py](src/brain/retrieval/embedder.py) : `FastEmbedder` (ONNX local multilingue FR/EN `intfloat/multilingual-e5-small` sans clé API) + `DeterministicHashEmbedder` (sans réseau pour les tests) + suivi versionné dans `embedding_models`.
+  * [src/brain/retrieval/hybrid_search.py](src/brain/retrieval/hybrid_search.py) : indexation (`index_claim`, `index_all_claims`, `index_source_chunks` + `claim_embeddings`) et `search_memory(lane='claims'|'passages')` zéro LLM avec fusion RRF ($k=60$), isolation stricte `box_local`/`global_transversal` et exclusion `garbage`/`refuted`.
+  * Tests [tests/test_hybrid_search.py](tests/test_hybrid_search.py) : **33/33 tests passés**.
+
+* **Étape 2.3 — Sleep minimal (étapes 1–5), `llm_gateway` & Qwen3/Darija** ✅ :
+  * [src/brain/config.py](src/brain/config.py) & [src/brain/retrieval/embedder.py](src/brain/retrieval/embedder.py) : modèle par défaut **`Qwen/Qwen3-Embedding-0.6B-Q`** (`1024` dims), lazy-loading ONNX, méthodes asymétriques `embed_query()` (`query_embed`) / `embed_passages()` (`passage_embed`), et correctif Unicode `[^\W_]{2,}` sur `DeterministicHashEmbedder` pour l'arabe/Darija/Arabizi.
+  * [src/brain/pipelines/llm_gateway.py](src/brain/pipelines/llm_gateway.py) : LiteLLM structuré, routage amont non circulaire par `sensitivity_level`/`box.is_sensitive`, suivi `llm_usage`, plafond `sleep_budget_usd` et prompt NLI explicite sur Darija/Arabizi $\leftrightarrow$ FR/EN.
+  * [src/brain/pipelines/verifiers.py](src/brain/pipelines/verifiers.py) : `verify_quote_in_segment()` déterministe dans un seul segment L0.
+  * [src/brain/pipelines/sleep.py](src/brain/pipelines/sleep.py) : `run_sleep()` (étapes 1–5 : `freeze_to_l0`, `segment_and_chunk`, `select_for_extraction` respectant `passages_only`, `extract_claims`, `verify_quote_deterministic` avec max 2 retries puis `garbage`) + reprise `source_pipeline`.
+  * Tests [tests/test_sleep_pipeline.py](tests/test_sleep_pipeline.py) (incluant Darija + Arabizi verbatim + `claim_text` FR) : **36/36 tests passés**.
+
+### Dernière étape du Jalon 2 (à venir)
+* **Étape 2.4** : `retrieval/working_memory.py` (3 canaux : Ancrage, Delta, Références + `<memory_data_<nonce>>` + `insufficient_evidence`), `interfaces/cli.py` (`brain capture | import | sleep | ask`), jeu initial de ~50 questions (`evals/datasets/`).
