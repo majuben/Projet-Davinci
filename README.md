@@ -1,44 +1,47 @@
-# Second Brain Core — Projet Davinci
+# Second Brain Core — Projet Davinci (v1.2.1)
 
-> **Un système de mémoire personnel à vie, local-first, immuable et indépendant des modèles LLM.**
+> **Un système de mémoire personnel à vie (horizon 10–15 ans), local-first, immuable, auditable et indépendant des modèles LLM.**
 
-Second Brain Core (Partie 1) est le socle mémoire d'un assistant cognitif personnel : il stocke vos notes brutes et sources externes sous forme de preuves Markdown immuables (**Vault Obsidian + Git**), maintient un état transactionnel reconstructible par **Event Sourcing (SQLite WAL)**, sépare strictement votre voix (`user`) des connaissances externes (`augmented`), et prépare une interface **MCP** unique pour y connecter n'importe quel agent IA (Claude Code, Antigravity, futurs sous-agents).
-
----
-
-## ✨ Principes fondateurs
-
-* **Preuves immuables (L0), tout le reste dérivé** : aucune source brute n'est jamais écrasée par un résumé LLM ; toute synthèse (L3) est régénérable depuis L0 avec citations exactes vérifiées.
-* **Séparation stricte des voix (`user` vs `augmented`)** : vos mots ont une autorité maximale (`user_verbatim`). Aucun agent ne peut valider un claim, résoudre une contradiction ou écraser votre voix.
-* **Alignement à l'usage (*Just-in-Time*)** : les connaissances augmentées sont utilisables immédiatement avec le statut `unvalidated`, et les contradictions avec votre voix remontent sous forme de tensions à trancher.
-* **Boxes dynamiques & *Bigger Picture*** : isolation des contextes projet (`box_local`) et capitalisation des principes transversaux (`global_transversal`), sans taxonomie personnelle codée en dur (seuls 3 invariants système : `self/`, `inbox/`, `archive/`).
-* **Vault Obsidian natif** : fichiers Markdown + Git avec `[[wikilinks]]` générés automatiquement pour refléter le graphe épistémique dans le *Graph View*.
+Second Brain Core (Partie 1) est le socle mémoire d'un assistant cognitif personnel : il stocke vos notes brutes et sources externes sous forme de preuves Markdown immuables (**Vault Obsidian + Git**, normalisées NFC + LF), maintient un état transactionnel reconstructible à 100 % par **Event Sourcing (`memory_events`, 23 tables SQLite WAL)**, isole les boxes sensibles dans des silos dédiés hors Git (`vault-sensitive/` + `box_<slug>.sqlite`), dérive automatiquement la voix (`user` vs `augmented`) et le niveau de confiance par acteur et segment, et expose une couche de service pure (`BrainService`) prête pour **FastMCP** et le canal humain hors MCP.
 
 ---
 
-## 🏗️ Stack technique
+## ✨ Principes fondateurs (v1.2.1)
+
+* **Preuves immuables (L0), tout le reste dérivé** : normalisation déterministe Unicode NFC + UTF-8 + LF (`\n`), SHA-256 couvrant l'intégralité du fichier (frontmatter YAML inclus, immuable une fois figé), binaires conservés dans `vault/attachments/`, et traçabilité `derived_by_*` sur 10–15 ans.
+* **Voix dérivées et non déclarées (`user` vs `augmented`)** : la voix est dérivée du `source_segment` (démarrant après `---\n`) et des droits de l'acteur authentifié (`actors`). Blockquotes (`>`), blocs `` ```quote `` et collages externes sont toujours `augmented`.
+* **Sécurité & anti-auto-citation** : validation strictement hors MCP (`human_channel` avec `may_resolve=1`), soumissions d'agents limitées à `agent_submitted` / `exploratory`, télémétrie d'exposition hors `memory_events` (`exposure_telemetry` + escalade unique `DIGEST_ESCALATED`).
+* **Mémoire des échecs (No-Go) & révision AGM** : distinction `garbage` vs `refuted` (justification obligatoire, réouvrable), et propagation `needs_recheck` sur `depends_on` lors d'un `supersedes` sans écraser `review_state`.
+* **Isolation des boxes sensibles (Option 4A durcie)** : silos autonomes `data/sensitive_boxes/box_<slug>.sqlite` + `vault-sensitive/<slug>/` hors Git, zéro `ATTACH`, purge physique complète avec pierre tombale sans contenu (`BOX_PURGED`).
+
+---
+
+## 🏗️ Stack technique & stratégie de livraison
+
+Livraison en **Phase 1A (Core-MVP, Jalons 1 à 3)** $\rightarrow$ **Bascule vers la Partie 2 (Super-Agent & sous-agents)** $\rightarrow$ **Phase 1B (Jalons 4 à 7, durcissement épistémique guidé par l'usage réel)**.
 
 | Composant | Technologie |
 | :--- | :--- |
-| **Langage & Validation** | Python 3.12+ (testé sur 3.13), Pydantic v2, Pydantic Settings |
-| **Stockage L0 & L3** | Markdown + YAML frontmatter + Git (Vault Obsidian dédié) |
-| **Stockage L1/L2 & État** | SQLite (mode WAL) + SQLAlchemy 2.0 + Alembic (Event Sourcing) |
-| **Recherche Hybride *(Jalon 2)*** | SQLite `FTS5` (BM25) + `sqlite-vec` + `NetworkX` |
-| **Pipelines Offline *(Jalon 3)*** | LangGraph + LiteLLM (zéro LLM sur le chemin *Online*) |
-| **Interface Agents *(Jalon 4)*** | FastMCP (serveur MCP) + FastAPI + CLI Typer |
+| **Cœur métier** | Python 3.12+ (testé sur 3.13), Pydantic v2, `BrainService` |
+| **Stockage L0 & L3** | Markdown (Unicode NFC, LF) + Git (Vault Obsidian) + `vault-sensitive/` (hors Git) |
+| **Stockage état (L1/L2)** | SQLite (`WAL`, `BEGIN IMMEDIATE`, `foreign_keys=ON`) + SQLAlchemy 2.0 + Alembic (23 tables) |
+| **Recherche hybride *(Jalon 2)*** | SQLite `FTS5` + `sqlite-vec` + `NetworkX` (`claims` & `passages`) |
+| **Pipelines Offline *(Jalon 2–3)*** | Fonctions Python + `source_pipeline` + LiteLLM |
+| **Interfaces *(Jalon 3)*** | FastMCP (agents) + FastAPI / Typer / Telegram (canal humain hors MCP) |
 
 ---
 
 ## 📍 État du projet
 
-| Jalon | Périmètre | Statut |
+| Phase / Jalon | Périmètre | Statut |
 | :--- | :--- | :--- |
-| **Jalon 1** | Socle Domaine, Event Store SQLite WAL & Vault L0 | ✅ Terminé (`17/17` tests) |
-| **Jalon 2** | Indexation Hybride, Isolation Box, Poids $W(c)$ & Niveau 1 | ⏳ À venir |
-| **Jalon 3** | Pipelines LangGraph (`Ingestion` + `Sleep`) & Rendu Obsidian L3 | ⏳ À venir |
-| **Jalon 4** | Serveur MCP (`FastMCP`), CLI `brain digest` & Évaluations BEAM | ⏳ À venir |
+| **Phase 1A — Jalon 1** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden & Propriété | ✅ **Terminé (`27/27` tests)** |
+| **Phase 1A — Jalon 2** | Tranche verticale allégée (Capture $\rightarrow$ Sleep sans NLI $\rightarrow$ Recherche hybride 3 canaux + CLI + ~50 questions) | ⏳ Prochaine étape |
+| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code, `brain backup` | ⏳ À venir |
+| **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 |
+| **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle`, Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Piloté par l'usage |
 
-👉 Le détail complet de l'avancement étape par étape et la correspondance avec [architecture.md](architecture.md) se trouvent dans **[PROGRESS.md](PROGRESS.md)**.
+👉 Le suivi détaillé étape par étape et la correspondance exacte avec [architecture.md](architecture.md) se trouvent dans **[PROGRESS.md](PROGRESS.md)**.
 
 ---
 
@@ -56,19 +59,19 @@ python -m venv .venv
 ```
 
 ### Configuration (optionnelle)
-Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vault/`, `brain.db`).
-> Aucune clé API LLM n'est requise pour le Jalon 1 ni pour le chemin *Online* du Jalon 2.
+Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vault/`, `vault-sensitive/`, `brain.db`).
+> Aucune clé API LLM n'est requise pour le Jalon 1.
 
-### Lancer les tests & le linter
+### Lancer les tests, le linter & les migrations
 
 ```powershell
-# Suite de tests
+# Suite de tests complète (inclut test de propriété & corpus golden v1)
 .\.venv\Scripts\pytest.exe
 
 # Vérification du code (Ruff)
 .\.venv\Scripts\ruff.exe check src tests migrations
 
-# Migrations SQLite via Alembic
+# Migrations SQLite via Alembic (23 tables v1.2.1)
 .\.venv\Scripts\alembic.exe upgrade head
 ```
 
@@ -77,17 +80,25 @@ Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vaul
 ## 📁 Arborescence actuelle
 
 ```text
-├── architecture.md          # Spécification d'architecture de référence
-├── PROGRESS.md              # Suivi détaillé de l'avancement par jalons
-├── LICENSE                  # Licence MIT
-├── pyproject.toml           # Configuration Python, dépendances, pytest & ruff
-├── alembic.ini              # Configuration des migrations SQLite
-├── migrations/              # Scripts de migration Alembic
+├── architecture.md                    # Spécification d'architecture de référence (v1.2.1)
+├── PROGRESS.md                        # Suivi détaillé de l'avancement par jalons
+├── LICENSE                            # Licence MIT
+├── pyproject.toml                     # Configuration Python, dépendances, pytest & ruff
+├── alembic.ini                        # Configuration Alembic
+├── migrations/versions/0001_initial_schema.py
 ├── src/brain/
-│   ├── config.py            # Configuration centralisée (BrainSettings)
-│   ├── domain/              # Modèles Pydantic v2 & ontologie épistémique
-│   └── storage/             # SQLite WAL, Event Store (replay) & Vault L0 Git
-└── tests/                   # Suite de tests pytest
+│   ├── config.py                      # Priors sources, paliers volatilité, chemins & silos
+│   ├── core/service.py                # BrainService : couche métier pure
+│   ├── domain/                        # ontology.py, state_machine.py, models.py
+│   └── storage/                       # database.py (23 tables + silos), event_store.py, vault_fs.py
+└── tests/
+    ├── fixtures/golden_events_v1.jsonl
+    ├── test_config.py
+    ├── test_database_schema.py
+    ├── test_domain.py
+    ├── test_event_store.py
+    ├── test_replay_and_golden.py
+    └── test_vault_and_milestone1.py
 ```
 
 ---

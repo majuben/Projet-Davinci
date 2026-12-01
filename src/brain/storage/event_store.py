@@ -754,6 +754,35 @@ class EventStore:
         )
         return self.append_event(event)
 
+    def mark_claim_recheck(
+        self, claim_id: str, *, actor_id: str, superseded_by: str | None = None
+    ) -> MemoryEvent:
+        """Marque `needs_recheck=1` (AGM) sans altérer `review_state` (§2.4)."""
+        self._get_actor(actor_id)
+        event = MemoryEvent(
+            event_type=EventType.CLAIM_MARKED_RECHECK,
+            actor_id=actor_id,
+            payload={"claim_id": claim_id, "superseded_by": superseded_by},
+            created_at=self._clock(),
+        )
+        return self.append_event(event)
+
+    def clear_claim_recheck(self, claim_id: str, *, actor_id: str) -> MemoryEvent:
+        """Lève le drapeau `needs_recheck` après vérification humaine."""
+        actor = self._get_actor(actor_id)
+        assert_actor_may_resolve(
+            ActorKind(actor.actor_kind),
+            bool(actor.may_resolve),
+            EventType.CLAIM_RECHECK_CLEARED.value,
+        )
+        event = MemoryEvent(
+            event_type=EventType.CLAIM_RECHECK_CLEARED,
+            actor_id=actor_id,
+            payload={"claim_id": claim_id},
+            created_at=self._clock(),
+        )
+        return self.append_event(event)
+
     def cite_claim(
         self,
         claim_id: str,

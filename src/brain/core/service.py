@@ -1,12 +1,16 @@
 """BrainService (v1.2.1) : couche métier pure orchestrant EventStore, VaultManager et silos sensibles."""
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from sqlalchemy import select
 
 from brain.config import BrainSettings
 from brain.domain.models import (
     Actor,
     Box,
+    BoxBinding,
     Claim,
     ClaimEvidence,
     MemoryEvent,
@@ -29,6 +33,7 @@ from brain.domain.ontology import (
     ExtractionPolicy,
     OntologyViolationError,
     RejectionKind,
+    RelationType,
     ReviewState,
     SourceType,
     TensionStatus,
@@ -37,7 +42,7 @@ from brain.domain.ontology import (
     derive_trust_tier,
     utc_now,
 )
-from brain.storage.database import ActorRow, BoxRow, DatabaseManager, SourceRow
+from brain.storage.database import ActorRow, BoxRow, DatabaseManager, RelationRow, SourceRow
 from brain.storage.event_store import EventStore, EventStoreError
 from brain.storage.vault_fs import (
     FrozenSource,
@@ -381,7 +386,28 @@ class BrainService:
         self, relation: Relation, *, actor_id: str, box_id: str | None = None
     ) -> MemoryEvent:
         target_store, _ = self._get_store_for_box(box_id)
-        return target_store.create_relation(relation, actor_id=actor_id)
+        event = target_store.create_relation(relation, actor_id=actor_id)
+        # Propagation AGM (§2.4) : un `supersedes` marque `needs_recheck=1` sur les `depends_on`
+        if relation.relation_type == RelationType.SUPERSEDES:
+            with target_store.db.session() as session:
+                dep_claim_ids = (
+                    session.execute(
+                        select(RelationRow.from_claim_id).where(
+                            RelationRow.to_claim_id == relation.to_claim_id,
+                            RelationRow.relation_type == RelationType.DEPENDS_ON.value,
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            for dep_cid in dep_claim_ids:
+                if dep_cid != relation.from_claim_id:
+                    target_store.mark_claim_recheck(
+                        dep_cid,
+                        actor_id=actor_id,
+                        superseded_by=relation.from_claim_id,
+                    )
+        return event
 
     def resolve_tension(
         self,
@@ -396,6 +422,70 @@ class BrainService:
         return target_store.resolve_tension(
             relation_id, decision, actor_id=actor_id, rationale=rationale
         )
+
+    def defer_tension(
+        self,
+        relation_id: str,
+        snoozed_until: datetime,
+        *,
+        actor_id: str,
+        box_id: str | None = None,
+        rationale: str | None = None,
+    ) -> MemoryEvent:
+        target_store, _ = self._get_store_for_box(box_id)
+        return target_store.defer_tension(
+            relation_id, snoozed_until, actor_id=actor_id, rationale=rationale
+        )
+
+    def promote_claim_global(
+        self, claim_id: str, *, actor_id: str, box_id: str | None = None
+    ) -> MemoryEvent:
+        """Promeut un claim non sensible vers `global_transversal`."""
+        target_store, box_row = self._get_store_for_box(box_id)
+        if box_row is not None and box_row.is_sensitive:
+            raise OntologyViolationError(
+                "Une box sensible ne peut pas promouvoir de contenu vers global_transversal."
+            )
+        return target_store.promote_claim_global(claim_id, actor_id=actor_id)
+
+    def cite_claim(
+        self,
+        claim_id: str,
+        *,
+        actor_id: str,
+        assembly_id: str | None = None,
+        box_id: str | None = None,
+    ) -> MemoryEvent:
+        target_store, box_row = self._get_store_for_box(box_id)
+        if box_row and box_row.is_sensitive:
+            self._sync_actor_to_silo(target_store, actor_id)
+        return target_store.cite_claim(claim_id, actor_id=actor_id, assembly_id=assembly_id)
+
+    def record_exposure(
+        self, claim_ids: list[str], *, box_id: str | None = None
+    ) -> list[MemoryEvent]:
+        target_store, box_row = self._get_store_for_box(box_id)
+        if box_row and box_row.is_sensitive:
+            self._sync_actor_to_silo(target_store, "sleep_worker")
+        return target_store.record_exposure(
+            claim_ids,
+            escalation_threshold=self.settings.exposure_escalation_threshold,
+        )
+
+    def bind_box(
+        self,
+        box_id: str,
+        *,
+        binding_type: str,
+        binding_value: str,
+        actor_id: str,
+    ) -> MemoryEvent:
+        binding = BoxBinding(
+            box_id=box_id,
+            binding_type=binding_type,
+            binding_value=binding_value,
+        )
+        return self.store.bind_box(binding, actor_id=actor_id)
 
     def record_source_dependency(
         self, dependency: SourceDependency, *, actor_id: str, box_id: str | None = None
