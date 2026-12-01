@@ -19,6 +19,7 @@ def test_default_settings_paths():
     assert settings.concepts_dir == Path("vault/concepts")
     assert settings.events_backup_dir == Path("vault/events_backup")
     assert settings.archive_dir == Path("vault/archive")
+    assert settings.attachments_dir == Path("vault/attachments")
     assert settings.sensitive_db_dir == Path("data/sensitive_boxes")
     assert settings.working_memory_token_budget == 4000
     assert settings.daily_digest_limit == 20

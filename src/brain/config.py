@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEFAULT_SOURCE_TYPE_PRIORS: dict[str, float] = {
     "user_note": 0.95,
     "voice_transcript": 0.90,
+    "book_chapter": 0.80,
     "peer_reviewed": 0.80,
     "textbook": 0.80,
     "official_doc": 0.65,
@@ -108,6 +109,10 @@ class BrainSettings(BaseSettings):
     @property
     def archive_dir(self) -> Path:
         return self.vault_dir / "archive"
+
+    @property
+    def attachments_dir(self) -> Path:
+        return self.vault_dir / "attachments"
 
     @property
     def sensitive_db_dir(self) -> Path:

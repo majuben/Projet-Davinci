@@ -144,7 +144,7 @@ def test_source_segment_claim_and_evidence_invariants():
         user_stance=UserStance.PREFERENCE,
         voice=AuthorVoice.USER,
         proposed_by="user:cli",
-        author_ref="user:cli",
+        author_ref="user",
         review_state=ReviewState.SELF_AUTHORED,
     )
     ev = ClaimEvidence(
@@ -154,6 +154,7 @@ def test_source_segment_claim_and_evidence_invariants():
         quote="SQLite en mode WAL",
         char_start=131,
         char_end=149,
+        source_origin="local:cli",
     )
     assert claim.scope == ClaimScope.BOX_LOCAL
     assert claim.valid_from is None
@@ -189,9 +190,21 @@ def test_source_segment_claim_and_evidence_invariants():
             epistemic_mode=EpistemicMode.REPORTED,
             voice=AuthorVoice.AUGMENTED,
             proposed_by="sleep_worker",
-            author_ref="press:1",
+            author_ref="source:press-1",
             review_state=ReviewState.UNREVIEWED,
         )
+
+    with pytest.raises(ValidationError, match="author_ref"):
+        Claim(
+            claim_text="Test",
+            claim_type=ClaimType.FACT,
+            voice=AuthorVoice.AUGMENTED,
+            proposed_by="sleep_worker",
+            author_ref="invalid-ref",
+            review_state=ReviewState.UNREVIEWED,
+        )
+
+    assert {s.value for s in UserStance} == {"belief", "learning_note", "decision", "preference"}
 
     with pytest.raises(ValidationError, match="user_stance"):
         Claim(

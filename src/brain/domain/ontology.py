@@ -62,6 +62,7 @@ class AuthorVoice(StrEnum):
 class SourceType(StrEnum):
     USER_NOTE = "user_note"
     VOICE_TRANSCRIPT = "voice_transcript"
+    BOOK_CHAPTER = "book_chapter"
     PEER_REVIEWED = "peer_reviewed"
     TEXTBOOK = "textbook"
     OFFICIAL_DOC = "official_doc"
@@ -134,12 +135,12 @@ class ClaimType(StrEnum):
 
 
 class UserStance(StrEnum):
+    """Non redondant avec `epistemic_mode` (§2.2, §5.3)."""
+
     BELIEF = "belief"
-    HYPOTHESIS = "hypothesis"
     LEARNING_NOTE = "learning_note"
     DECISION = "decision"
     PREFERENCE = "preference"
-    QUESTION = "question"
 
 
 class EpistemicMode(StrEnum):
@@ -242,18 +243,23 @@ class DigestItemStatus(StrEnum):
 
 
 class EventType(StrEnum):
-    """Événements métier canoniques de `memory_events` (§5.1).
+    """Événements métier canoniques de `memory_events` (§5.1, 37 types, sans `CLAIM_EXPOSED`)."""
 
-    Note : `CLAIM_EXPOSED` est volontairement exclu (télémétrie dans `exposure_telemetry`).
-    """
+    # Acteurs
+    ACTOR_REGISTERED = "ACTOR_REGISTERED"
+    ACTOR_KEY_REVOKED = "ACTOR_KEY_REVOKED"
 
-    # Sources
+    # Sources & Sécurité
     SOURCE_INGESTED = "SOURCE_INGESTED"
+    SOURCE_DEPENDENCY_RECORDED = "SOURCE_DEPENDENCY_RECORDED"
     SOURCE_RELIABILITY_UPDATED = "SOURCE_RELIABILITY_UPDATED"
+    SOURCE_RETRACTED = "SOURCE_RETRACTED"
     SOURCE_PURGED = "SOURCE_PURGED"
+    SECRET_REDACTED = "SECRET_REDACTED"
 
     # Claims
     CLAIM_PROPOSED = "CLAIM_PROPOSED"
+    EVIDENCE_VERIFIED = "EVIDENCE_VERIFIED"
     CLAIM_VALIDATED = "CLAIM_VALIDATED"
     CLAIM_REJECTED = "CLAIM_REJECTED"
     CLAIM_REOPENED = "CLAIM_REOPENED"
@@ -328,6 +334,7 @@ def derive_trust_tier(
         return TrustTier.USER_VERBATIM
 
     if capture_channel == CaptureChannel.IMPORT_LOCAL and source_type in (
+        SourceType.BOOK_CHAPTER,
         SourceType.PEER_REVIEWED,
         SourceType.TEXTBOOK,
         SourceType.OFFICIAL_DOC,

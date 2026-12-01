@@ -1,4 +1,4 @@
-"""Modèles Pydantic v2 du domaine (alignés sur architecture.md v1.2, §5)."""
+"""Modèles Pydantic v2 du domaine (alignés sur architecture.md v1.2.1, §5 — 23 tables)."""
 
 import re
 from datetime import UTC, datetime
@@ -48,6 +48,8 @@ from brain.domain.ontology import (
 
 _SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+# Format canonique (§2.2) : 'user' | 'agent:<slug>' | 'mcp:<client_id>' | 'book:<id>' | 'source:<source_id>'
+_AUTHOR_REF_RE = re.compile(r"^(?:user|(?:agent|mcp|book|source):[A-Za-z0-9._:/-]+)$")
 
 
 def _ensure_utc(value: datetime) -> datetime:
@@ -64,6 +66,7 @@ class Actor(BaseModel):
     may_write_user_voice: bool = False
     may_resolve: bool = False
     api_key_hash: str | None = None
+    revoked_at: datetime | None = None
     created_at: datetime = Field(default_factory=utc_now)
 
     @model_validator(mode="after")
@@ -107,13 +110,15 @@ class Source(BaseModel):
     """Niveau 3 (L0) — Source brute immuable (sans `author_voice`, portée par les segments)."""
 
     source_id: str = Field(default_factory=generate_uuidv7)
-    file_path: str = Field(min_length=1, description="Chemin relatif à vault/sources/.")
+    file_path: str = Field(min_length=1, description="Chemin relatif à vault/sources/ ou vault-sensitive/<slug>/.")
+    attachment_path: str | None = None
     sha256_hash: str
     source_type: SourceType
     source_origin: str = Field(min_length=1)
     capture_channel: CaptureChannel
     actor_id: str = Field(min_length=1)
     box_id: str | None = None
+    sensitivity_level: DomainSensitivity = DomainSensitivity.NORMAL
     trust_tier: TrustTier
     extraction_policy: ExtractionPolicy = ExtractionPolicy.OWN_SEGMENTS
     captured_at: datetime = Field(default_factory=utc_now)
@@ -166,6 +171,14 @@ class SourceDependency(BaseModel):
         return self
 
 
+class ClaimEmbedding(BaseModel):
+    """23e table (§5.2) — Suivi versionné des embeddings de claims."""
+
+    claim_id: str = Field(min_length=1)
+    embedding_model_id: str = Field(min_length=1)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
 class Claim(BaseModel):
     """Niveau 4 (L1) — Affirmation atomique à états orthogonaux et traçabilité 10–15 ans."""
 
@@ -182,7 +195,7 @@ class Claim(BaseModel):
     box_id: str | None = None
     scope: ClaimScope = ClaimScope.BOX_LOCAL
     domain_sensitivity: DomainSensitivity = DomainSensitivity.NORMAL
-    volatility_tier: VolatilityTier | None = None
+    volatility_override: VolatilityTier | None = None
 
     # États orthogonaux
     review_state: ReviewState
@@ -192,14 +205,25 @@ class Claim(BaseModel):
     needs_recheck: bool = False
     expired_unreviewed: bool = False
 
-    # Traçabilité 10-15 ans
+    # Traçabilité 10-15 ans (§5.3)
     derived_by_model: str | None = None
-    derived_by_prompt_version: str | None = None
+    derived_by_prompt: str | None = None
+    derived_by_version: str | None = None
 
     # Bi-temporel
     valid_from: datetime | None = None
     valid_to: datetime | None = None
     learned_at: datetime = Field(default_factory=utc_now)
+
+    @field_validator("author_ref")
+    @classmethod
+    def _validate_author_ref(cls, value: str) -> str:
+        if not _AUTHOR_REF_RE.match(value):
+            raise ValueError(
+                "author_ref doit respecter le format canonique : "
+                "'user' | 'agent:<slug>' | 'mcp:<client_id>' | 'book:<id>' | 'source:<source_id>'."
+            )
+        return value
 
     @model_validator(mode="after")
     def _validate_invariants(self) -> "Claim":
@@ -231,9 +255,9 @@ class ClaimEvidence(BaseModel):
     char_start: int = Field(ge=0)
     char_end: int = Field(gt=0)
     is_primary: bool = True
+    source_origin: str = Field(min_length=1)
     nli_verdict: NliVerdict | None = None
     nli_model_id: str | None = None
-    derived_by_prompt_version: str | None = None
     verified_at: datetime = Field(default_factory=utc_now)
 
     @model_validator(mode="after")
@@ -287,6 +311,7 @@ class Box(BaseModel):
     display_name: str = Field(min_length=1)
     status: BoxStatus = BoxStatus.PROPOSED
     is_sensitive: bool = False
+    db_path: str | None = None
     volatility_tier: VolatilityTier = VolatilityTier.SLOW_MOVING
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -333,7 +358,7 @@ class LearningState(BaseModel):
     mastery_level: MasteryLevel = MasteryLevel.SEEN
     error_count: int = Field(default=0, ge=0)
     next_review_at: datetime | None = None
-    fsrs_state: dict[str, Any] | None = None
+    fsrs_state: dict[str, Any] = Field(default_factory=dict)
 
 
 class DigestItem(BaseModel):
@@ -341,7 +366,6 @@ class DigestItem(BaseModel):
     item_type: str = Field(min_length=1)
     ref_id: str = Field(min_length=1)
     priority_tier: int = Field(ge=1)
-    priority_score: float
     priority_inputs: dict[str, Any] = Field(default_factory=dict)
     status: DigestItemStatus = DigestItemStatus.PENDING
     decision: str | None = None
@@ -355,8 +379,8 @@ class ExposureTelemetry(BaseModel):
     claim_id: str = Field(min_length=1)
     exposed_count: int = Field(default=0, ge=0)
     exposed_since_last_decision: int = Field(default=0, ge=0)
-    escalated_at: datetime | None = None
     last_exposed_at: datetime | None = None
+    escalated_at: datetime | None = None
 
 
 class LLMUsage(BaseModel):

@@ -1,60 +1,40 @@
-# Suivi d'Avancement — Second Brain Core
+# Suivi d'Avancement — Second Brain Core (v1.2.1)
 
-Ce document suit l'avancement réel de l'implémentation par rapport à la spécification [architecture.md](architecture.md) *(conservée intacte)*.
-
----
-
-## 🧭 Vue globale des Jalons
-
-| Jalon | Description | Statut | Suite `pytest` |
-| :--- | :--- | :--- | :--- |
-| **Jalon 1** | Socle Domaine, Event Store & Vault L0 | ✅ **Validé** | 17 / 17 passés |
-| **Jalon 2** | Indexation Hybride (`FTS5` + `sqlite-vec`), `NetworkX`, $W(c)$ & Niveau 1 | ⏳ En attente de démarrage | — |
-| **Jalon 3** | Pipelines LangGraph (`Ingestion` + `Sleep`), Vérificateurs & Rendu Obsidian L3 | ⏳ À venir | — |
-| **Jalon 4** | Serveur MCP (`FastMCP`), CLI `brain digest` & Harnais d'évaluations BEAM | ⏳ À venir | — |
+Ce document suit l'avancement réel de l'implémentation par rapport à la spécification [architecture.md](architecture.md) **(v1.2.1)** *(conservée intacte)*.
 
 ---
 
-## ✅ Jalon 1 — Socle Domaine, Event Store & Vault L0
+## 🧭 Vue globale (Phase 1A $\rightarrow$ Bascule Partie 2 $\rightarrow$ Phase 1B)
+
+| Phase / Jalon | Périmètre | Statut |
+| :--- | :--- | :--- |
+| **Phase 1A — Jalon 1 (v1.2.1)** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden | 🔄 **En cours** (1.A + 1.B + patch v1.2.1 ✅, 1.C ✅, reste 1.D) |
+| **Phase 1A — Jalon 2** | Tranche verticale allégée (Capture $\rightarrow$ Sleep minimal sans NLI $\rightarrow$ Recherche `claims` & `passages`, 3 canaux, CLI, jeu de ~50 questions) | ⏳ À venir |
+| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | ⏳ À venir |
+| **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 |
+| **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle` ($K \le 3$), Subjective Logic $(b,d,u)$, AGM, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Guidé par l'usage réel |
+
+---
+
+## 🔄 Jalon 1 — Mise à niveau v1.2.1 (§10.1)
 
 ### Étapes réalisées
-* **Étape 1.1 — Squelette & Configuration** :
-  * [pyproject.toml](pyproject.toml), [.env.example](.env.example), [.gitignore](.gitignore) (ignore `vault/`, `.venv/`, `*.db*`).
-  * [src/brain/config.py](src/brain/config.py) : `BrainSettings` (chemins Vault, SQLite, auto-commit Git, budgets cognitifs).
-* **Étape 1.2 — Modèles du Domaine & Ontologie Épistémique** :
-  * [src/brain/domain/ontology.py](src/brain/domain/ontology.py) : enums alignés sur la Section 5, générateur UUIDv7, transitions d'états autorisées, séparation stricte `user` vs `augmented`, garde-fous empêchant tout acteur non humain (`agent:*`, `mcp:*`, `sleep_worker`) de valider, rejeter, résoudre une tension ou usurper la voix `user`.
-  * [src/brain/domain/models.py](src/brain/domain/models.py) : `MemoryEvent`, `Source`, `Claim`, `Relation`, `Box`, `Concept`, `LearningState`, `LLMUsage` avec horodatage système local (`system_now()`).
-* **Étape 1.3 — Base SQLite WAL, Migrations Alembic & Event Store** :
-  * [src/brain/storage/database.py](src/brain/storage/database.py) : les 9 tables ORM SQLAlchemy 2.0 + pragmas SQLite (`WAL`, `foreign_keys=ON`, `synchronous=NORMAL`, `busy_timeout=5000`).
-  * [migrations/versions/0001_initial_schema.py](migrations/versions/0001_initial_schema.py) : migration initiale Alembic.
-  * [src/brain/storage/event_store.py](src/brain/storage/event_store.py) : journal append-only `memory_events`, projections transactionnelles ACID, détection automatique d'`open_tension` sur contradiction avec un claim `user`, `rebuild_projections()` (replay complet depuis zéro), export/import JSONL.
-* **Étape 1.4 — Vault Obsidian L0, SHA-256 & Dépôt Git séparé** :
-  * [src/brain/storage/vault_fs.py](src/brain/storage/vault_fs.py) : initialisation de l'arborescence (`self/`, `inbox/`, `sources/`, `boxes/`, `concepts/`, `events_backup/`, `archive/`) avec dépôt Git séparé, capture brute en `inbox/`, figeage immuable vers `sources/YYYY/MM/` avec hash SHA-256 + commit Git, localisation exacte de citations et vérification d'intégrité, export JSONL vers `events_backup/`.
+* **Étape 1.A + micro-patch v1.2.1 — Config, Ontologie, Machine à états & Modèles** ✅ :
+  * [src/brain/config.py](src/brain/config.py) : priors par type de source (`DEFAULT_SOURCE_TYPE_PRIORS` dont `book_chapter`), paliers `VOLATILITY_HORIZON_DAYS`, `vault_sensitive_dir`, `attachments_dir`, `sensitive_db_dir`, `exposure_escalation_threshold`.
+  * [src/brain/domain/ontology.py](src/brain/domain/ontology.py) : enums v1.2.1 (`UserStance` sans `hypothesis`/`question`, 37 `EventType` métier dont `ACTOR_REGISTERED`, `ACTOR_KEY_REVOKED`, `SOURCE_DEPENDENCY_RECORDED`, `EVIDENCE_VERIFIED`, `SECRET_REDACTED`, sans `CLAIM_EXPOSED`), horloge UTC fixe `...Z` injectable (`utc_now` / `format_utc_iso`), dérivation stricte `derive_segment_voice` & `derive_trust_tier`.
+  * [src/brain/domain/state_machine.py](src/brain/domain/state_machine.py) : transitions orthogonales, réouverture AGM, justification obligatoire pour `refuted`, `assert_actor_may_resolve`, anti-auto-citation `agent_submitted` $\implies$ `exploratory`.
+  * [src/brain/domain/models.py](src/brain/domain/models.py) : modèles Pydantic v2 complets (23 tables, format canonique `author_ref`, `ClaimEmbedding`, `volatility_override`, `derived_by_prompt`/`derived_by_version`, champs NLI).
+* **Étape 1.B + micro-patch v1.2.1 — Schéma SQLite (23 tables) & Alembic `0001`** ✅ :
+  * [src/brain/storage/database.py](src/brain/storage/database.py) & [migrations/versions/0001_initial_schema.py](migrations/versions/0001_initial_schema.py) : les 23 tables exactes v1.2.1 (incluant `claim_embeddings`, `sources.sensitivity_level`, `sources.attachment_path`, `boxes.db_path`), `BEGIN IMMEDIATE`, fabrique de silos autonomes `for_sensitive_box`, mode WAL, `foreign_keys=ON`, contraintes `CHECK` sur `claims`.
+* **Étape 1.C — Event Store déterministe, Vault L0 durci & Silos sensibles** ✅ :
+  * [src/brain/storage/event_store.py](src/brain/storage/event_store.py) : écritures sous `BEGIN IMMEDIATE`, rejeu 100 % intégral depuis JSONL (avec `seq`, `schema_version`, `actors`, `source_dependencies`, `claim_evidence`) par `seq ASC` sur base vierge, zéro appel `now()` en projection, `exposure_telemetry` hors `memory_events` avec escalade unique `DIGEST_ESCALATED`.
+  * [src/brain/storage/vault_fs.py](src/brain/storage/vault_fs.py) : normalisation Unicode NFC + UTF-8 + LF (`\n`) avant SHA-256/offsets (lecture `newline=""`), segmentation démarrant strictement après `---\n` (`> `, `` ```quote ``, `contains_external_paste`), immutabilité absolue du frontmatter L0, `vault/attachments/` et `vault-sensitive/<slug>/` hors Git.
+  * [src/brain/core/service.py](src/brain/core/service.py) : `BrainService` orchestrant `brain.db` et les silos autonomes `box_<slug>.sqlite` (zéro `ATTACH`, zéro fuite dans `brain.db`/Git, purge physique avec pierre tombale `BOX_PURGED`).
+  * Suite `pytest` actuelle : **15/15 tests passés**.
 
-### Critère de fin vérifié
-* **Tests exécutés** : `pytest` (`17 passed in 6.28s`), `ruff check src tests migrations` (`All checks passed!`).
-* **Scénario validé** ([tests/test_vault_and_milestone1.py](tests/test_vault_and_milestone1.py)) : capture brute $\rightarrow$ figeage L0 + commit Git $\rightarrow$ `SOURCE_INGESTED` $\rightarrow$ `CLAIM_PROPOSED` avec offsets exacts $\rightarrow$ `CLAIM_VALIDATED` $\rightarrow$ `rebuild_projections()` produisant un état SQLite 100 % identique + vérification SHA-256.
-
----
-
-## ⏳ Prochains Jalons (Reste à faire vs `architecture.md`)
-
-### Jalon 2 — Indexation Hybride, Isolation Box, Graphe & Niveau 1
-* `src/brain/domain/weighting.py` : formule déterministe $W(c)$.
-* `src/brain/storage/graph_engine.py` : projection `NetworkX` depuis `relations`.
-* `src/brain/retrieval/embedder.py` : embeddings multilingues FR/EN locaux.
-* `src/brain/retrieval/hybrid_search.py` : `FTS5` (BM25) + `sqlite-vec` + RRF + expansion 1-saut + isolation stricte `box_local` vs `global_transversal`.
-* `src/brain/retrieval/working_memory.py` : assembleur Niveau 1 sous budget de tokens + `validation_prompts` + `insufficient_evidence`.
-* `src/brain/interfaces/cli.py` : commande `brain ask` (et `brain capture`).
-
-### Jalon 3 — Pipelines LangGraph (Ingestion + Sleep + Rendu Obsidian)
-* `src/brain/pipelines/llm_gateway.py` : LiteLLM + sorties structurées + suivi `llm_usage`.
-* `src/brain/pipelines/verifiers.py` : vérification déterministe de citation + juge NLI cross-modèle.
-* `src/brain/pipelines/ingestion_graph.py` & `sleep_graph.py` : graphes d'états LangGraph bornés.
-* `src/brain/pipelines/view_renderer.py` : génération Markdown L3 dans `vault/boxes/` et `vault/concepts/` avec `[[wikilinks]]`.
-
-### Jalon 4 — Serveur MCP & Harnais d'Évaluation (BEAM-inspired)
-* `src/brain/interfaces/mcp_server.py` : serveur `FastMCP` exposant les 9 outils du contrat Partie 1 $\leftrightarrow$ Partie 2.
-* `src/brain/interfaces/api.py` : API `FastAPI` légère pour le digest/validation rapide.
-* CLI `brain sleep` & `brain digest`.
-* `evals/datasets/` & `evals/run_evals.py` : 5 axes de test (intégrité citations 100 %, protection voix `user`, temporalité, abstention < 5 % faux positifs, transfert inter-Boxes).
+### Dernière étape du Jalon 1 (à venir)
+* **Étape 1.D** :
+  * Compléter `src/brain/core/service.py` (audit des méthodes Jalon 1).
+  * Ajouter un **test de propriété** (séquences aléatoires d'événements valides $\rightarrow$ reconstruction d'une base SQLite vierge depuis JSONL par `seq ASC` produisant strictement le même état).
+  * Ajouter la fixture `tests/fixtures/golden_events_v1.jsonl` + test de rejeu golden (comptabilité 10–15 ans).
+  * Resynchroniser [README.md](README.md) et [PROGRESS.md](PROGRESS.md) pour clôturer officiellement le Jalon 1 v1.2.1.

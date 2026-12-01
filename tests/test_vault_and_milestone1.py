@@ -1,28 +1,34 @@
-"""Tests d'intégration du Vault Obsidian L0 et critère de fin du Jalon 1."""
+"""Tests d'intégration Vault L0 v1.2.1, BrainService, isolation boxes sensibles & Jalon 1."""
 
 import subprocess
+import unicodedata
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from brain.config import BrainSettings
+from brain.core import BrainService
 from brain.domain import (
+    Actor,
+    ActorKind,
     AuthorVoice,
-    Box,
-    BoxStatus,
-    Claim,
+    CaptureChannel,
     ClaimType,
-    ReviewStatus,
-    Source,
+    DomainSensitivity,
+    EpistemicClass,
+    SegmentOriginKind,
     SourceType,
     TrustTier,
+    UserStance,
 )
 from brain.storage import (
-    DatabaseManager,
-    EventStore,
     VaultImmutabilityError,
     VaultIntegrityError,
     VaultManager,
+    find_frontmatter_end,
+    normalize_l0_text,
+    segment_l0_markdown,
 )
 
 
@@ -37,158 +43,208 @@ def _git_commit_count(repo_dir: Path) -> int:
     return int(res.stdout.strip())
 
 
-def test_vault_structure_and_separate_git_repo(tmp_path: Path):
-    vault_dir = tmp_path / "vault"
-    settings = BrainSettings(_env_file=None, vault_dir=vault_dir, db_path=tmp_path / "brain.db")
-    vault = VaultManager(settings)
-    vault.ensure_vault_structure()
-
-    for folder in ("self", "inbox", "sources", "boxes", "concepts", "events_backup", "archive"):
-        assert (vault_dir / folder).is_dir()
-
-    assert (vault_dir / "self" / "profile.md").is_file()
-    assert (vault_dir / "self" / "health.md").is_file()
-    assert (vault_dir / ".git").is_dir()
-    assert _git_commit_count(vault_dir) >= 1
-
-
-def test_l0_immutability_and_sha256_integrity_check(tmp_path: Path):
-    vault_dir = tmp_path / "vault"
+def test_vault_nfc_lf_normalization_and_frontmatter_immutability(tmp_path: Path):
     settings = BrainSettings(
         _env_file=None,
-        vault_dir=vault_dir,
+        data_dir=tmp_path / "data",
+        vault_dir=tmp_path / "vault",
+        vault_sensitive_dir=tmp_path / "vault-sensitive",
+        db_path=tmp_path / "data" / "brain.db",
+        vault_git_auto_commit=True,
+    )
+    vault = VaultManager(settings)
+    vault.ensure_vault_structure()
+    assert (settings.vault_dir / "attachments").is_dir()
+
+    # Contenu avec NFD (e + accent combinant) et CRLF
+    nfd_body = "Cafe\u0301 et me\u0301moire.\r\n> Citation externe.\r\n"
+    captured = vault.capture_to_inbox(
+        nfd_body,
+        SourceType.USER_NOTE,
+        actor_id="user:cli",
+    )
+    frozen = vault.freeze_to_l0(captured.inbox_path)
+
+    # Normalisé NFC + LF pur sur disque
+    assert "\r" not in frozen.full_text
+    assert unicodedata.is_normalized("NFC", frozen.full_text)
+    assert vault.verify_source_integrity(frozen.relative_path, frozen.sha256_hash)
+
+    # Segmentation démarre strictement après `---\n` et sépare `own` vs `quoted`
+    _, body_start = find_frontmatter_end(frozen.full_text)
+    segments = segment_l0_markdown(
+        frozen.full_text,
+        source_id=frozen.source_id,
+        source_type=SourceType.USER_NOTE,
+        actor_may_write_user_voice=True,
+    )
+    assert len(segments) == 2
+    assert segments[0].char_start >= body_start
+    assert segments[0].origin_kind == SegmentOriginKind.OWN
+    assert segments[0].voice == AuthorVoice.USER
+    assert segments[1].origin_kind == SegmentOriginKind.QUOTED
+    assert segments[1].voice == AuthorVoice.AUGMENTED
+    assert frozen.full_text[segments[0].char_start : segments[0].char_end].strip() == "Café et mémoire."
+
+    # Toute modification même d'1 octet dans le frontmatter YAML est détectée
+    modified = frozen.full_text.replace("actor_id: user:cli", "actor_id: user:alt", 1)
+    frozen.full_path.write_text(normalize_l0_text(modified), encoding="utf-8", newline="\n")
+    with pytest.raises(VaultIntegrityError):
+        vault.verify_source_integrity(frozen.relative_path, frozen.sha256_hash)
+
+
+def test_fenced_quote_and_external_paste_always_augmented(tmp_path: Path):
+    settings = BrainSettings(
+        _env_file=None,
+        vault_dir=tmp_path / "vault",
+        vault_sensitive_dir=tmp_path / "vault-sensitive",
         db_path=tmp_path / "brain.db",
         vault_git_auto_commit=False,
     )
     vault = VaultManager(settings)
 
-    note = vault.capture_to_inbox(
-        "Toujours garder les preuves brutes L0 immuables.",
-        source_type=SourceType.USER_NOTE,
-        voice=AuthorVoice.USER,
+    content = (
+        "Ma réflexion.\n\n"
+        "```quote\n"
+        "Passage collé depuis un livre.\n"
+        "```\n"
     )
-    frozen = vault.freeze_to_l0(note.inbox_path)
-
-    assert not note.inbox_path.exists()
-    assert frozen.full_path.exists()
-    assert vault.verify_source_integrity(frozen.relative_path, frozen.sha256_hash)
-
-    # Tenter de figer une deuxième fois au même emplacement/ID doit échouer
-    duplicate = vault.capture_to_inbox(
-        "Tentative d'écrasement.",
+    c1 = vault.capture_to_inbox(content, SourceType.USER_NOTE, actor_id="user:cli")
+    f1 = vault.freeze_to_l0(c1.inbox_path)
+    segs1 = segment_l0_markdown(
+        f1.full_text,
+        source_id=f1.source_id,
         source_type=SourceType.USER_NOTE,
-        voice=AuthorVoice.USER,
-        captured_at=frozen.captured_at,
-        source_id=frozen.source_id,
+        actor_may_write_user_voice=True,
+    )
+    assert [s.origin_kind for s in segs1] == [SegmentOriginKind.OWN, SegmentOriginKind.QUOTED]
+    assert [s.voice for s in segs1] == [AuthorVoice.USER, AuthorVoice.AUGMENTED]
+
+    # `contains_external_paste: true` force tout en `quoted` / `augmented`
+    c2 = vault.capture_to_inbox(
+        "Texte sans > mais collé d'ailleurs.",
+        SourceType.USER_NOTE,
+        actor_id="user:cli",
+        contains_external_paste=True,
+    )
+    f2 = vault.freeze_to_l0(c2.inbox_path)
+    segs2 = segment_l0_markdown(
+        f2.full_text,
+        source_id=f2.source_id,
+        source_type=SourceType.USER_NOTE,
+        actor_may_write_user_voice=True,
+    )
+    assert len(segs2) == 1
+    assert segs2[0].origin_kind == SegmentOriginKind.QUOTED
+    assert segs2[0].voice == AuthorVoice.AUGMENTED
+
+    # Immutabilité : impossible d'écraser le même L0
+    dup = vault.capture_to_inbox(
+        "Doublon.",
+        SourceType.USER_NOTE,
+        actor_id="user:cli",
+        captured_at=f2.captured_at,
+        source_id=f2.source_id,
     )
     with pytest.raises(VaultImmutabilityError):
-        vault.freeze_to_l0(duplicate.inbox_path, captured_at=frozen.captured_at)
-
-    # Modifier le fichier L0 sur disque doit être détecté par le contrôle SHA-256
-    frozen.full_path.write_text("contenu altéré", encoding="utf-8", newline="\n")
-    with pytest.raises(VaultIntegrityError):
-        vault.verify_source_integrity(frozen.relative_path, frozen.sha256_hash)
+        vault.freeze_to_l0(dup.inbox_path, captured_at=f2.captured_at)
 
 
-def test_milestone_1_end_to_end_capture_freeze_claim_and_replay(tmp_path: Path):
-    """Critère de fin Jalon 1 :
-    Ingérer une note brute -> figer en L0 -> créer/valider un claim par événement
-    -> rejouer `memory_events` depuis zéro et obtenir exactement le même état SQLite.
+def test_sensitive_box_complete_silo_isolation_and_purge(tmp_path: Path):
+    """Critère §10.1 (3) :
+    Ingérer et proposer un claim dans une box `is_sensitive=1` puis purger ->
+    zéro trace du texte dans `brain.db`, dans l'export JSONL Git, ni dans `vault-sensitive/`.
     """
-    vault_dir = tmp_path / "vault"
-    db_path = tmp_path / "data" / "brain.db"
+    fixed_now = datetime(2026, 12, 1, 15, 0, 0, tzinfo=UTC)
     settings = BrainSettings(
         _env_file=None,
         data_dir=tmp_path / "data",
-        vault_dir=vault_dir,
-        db_path=db_path,
+        vault_dir=tmp_path / "vault",
+        vault_sensitive_dir=tmp_path / "vault-sensitive",
+        db_path=tmp_path / "data" / "brain.db",
         vault_git_auto_commit=True,
     )
+    svc = BrainService(settings, clock=lambda: fixed_now)
+    svc.vault.ensure_vault_structure()
+    commits_before = _git_commit_count(settings.vault_dir)
 
-    vault = VaultManager(settings)
-    vault.ensure_vault_structure()
-    initial_commits = _git_commit_count(vault_dir)
-
-    db = DatabaseManager(settings.db_path)
-    db.init_schema()
-    store = EventStore(db)
-
-    # 1. Création de la Box active
-    box = Box(slug="project-second-brain", display_name="Second Brain", status=BoxStatus.ACTIVE)
-    store.create_box(box, actor_id="user")
-
-    # 2. Capture brute d'une note (ex: extrait de livre/article) dans vault/inbox/
-    raw_content = (
-        "Note d'architecture :\n"
-        "Les synthèses générées par LLM doivent toujours être régénérables depuis L0."
+    svc.register_actor(
+        Actor(
+            actor_id="user:cli",
+            actor_kind=ActorKind.HUMAN_CHANNEL,
+            may_write_user_voice=True,
+            may_resolve=True,
+        )
     )
-    captured = vault.capture_to_inbox(
-        raw_content,
-        source_type=SourceType.BOOK_CHAPTER,
-        voice=AuthorVoice.AUGMENTED,
-        box_slug=box.slug,
-        metadata={"book": "Architecture Cognitive"},
+    svc.register_actor(
+        Actor(actor_id="mcp:claude_code", actor_kind=ActorKind.MCP_CLIENT),
+        by_actor_id="user:cli",
     )
-    assert captured.inbox_path.exists()
 
-    # 3. Figeage immuable vers L0 (vault/sources/YYYY/MM/) + SHA-256 + commit Git
-    frozen = vault.freeze_to_l0(captured.inbox_path)
-    assert not captured.inbox_path.exists()
-    assert frozen.full_path.parent.parent.name == frozen.captured_at.strftime("%Y")
-    assert frozen.full_path.parent.name == frozen.captured_at.strftime("%m")
-    assert _git_commit_count(vault_dir) == initial_commits + 1
-
-    # 4. Enregistrement de la Source L0 par événement `SOURCE_INGESTED`
-    source = Source(
-        source_id=frozen.source_id,
-        file_path=frozen.relative_path,
-        sha256_hash=frozen.sha256_hash,
-        source_type=SourceType.BOOK_CHAPTER,
-        author_voice=AuthorVoice.AUGMENTED,
-        box_id=box.box_id,
-        trust_tier=TrustTier.VERIFIED_REF,
-        captured_at=frozen.captured_at,
+    sens_box = svc.create_box(
+        slug="health-private",
+        display_name="Santé Privée",
+        actor_id="user:cli",
+        is_sensitive=True,
     )
-    store.ingest_source(source, actor_id="sleep_worker")
+    silo_sqlite = settings.sensitive_db_dir / "box_health-private.sqlite"
+    assert silo_sqlite.exists()
 
-    # 5. Proposition d'un Claim avec citation exacte vérifiée dans L0, puis validation humaine
-    quote = "Les synthèses générées par LLM doivent toujours être régénérables depuis L0."
-    start, end = vault.locate_quote_in_l0(frozen.relative_path, quote)
-    l0_text = vault.read_l0_text(frozen.relative_path)
-    assert l0_text[start:end] == quote
-
-    claim = Claim(
-        claim_text="Toute synthèse LLM doit pouvoir être régénérée à partir de L0.",
-        claim_type=ClaimType.PROCEDURE,
-        voice=AuthorVoice.AUGMENTED,
-        author_id="sleep_worker",
-        source_id=source.source_id,
-        evidence_quote=quote,
-        evidence_char_start=start,
-        evidence_char_end=end,
-        box_id=box.box_id,
-        review_status=ReviewStatus.UNVALIDATED,
+    secret_phrase = "SECRET_MEDICAL_DIAGNOSTIC_XYZ_42"
+    src, segs, frozen = svc.capture_and_freeze(
+        f"Note confidentielle : {secret_phrase}.",
+        source_type=SourceType.USER_NOTE,
+        capture_channel=CaptureChannel.CLI,
+        actor_id="user:cli",
+        box_id=sens_box.box_id,
     )
-    store.propose_claim(claim, actor_id="sleep_worker")
-    store.validate_claim(claim.claim_id, actor_id="user", rationale="Principe fondateur validé.")
+    assert frozen.is_sensitive is True
+    assert (settings.vault_sensitive_dir / "health-private" / "sources").exists()
+    # Zéro commit Git déclenché par la capture sensible
+    assert _git_commit_count(settings.vault_dir) == commits_before
 
-    # Export JSONL des événements dans le Vault
-    backup_file = vault.export_events_backup(store)
-    assert backup_file.exists()
-
-    # 6. Capture de l'état SQLite avant replay, puis reconstruction complète depuis `memory_events`
-    expected_state = store.snapshot_state()
-    assert len(expected_state["sources"]) == 1
-    assert len(expected_state["claims"]) == 1
-    assert expected_state["claims"][0]["review_status"] == ReviewStatus.VALIDATED.value
-
-    replayed_events = store.rebuild_projections()
-    assert replayed_events == 4  # BOX_CREATED, SOURCE_INGESTED, CLAIM_PROPOSED, CLAIM_VALIDATED
-    assert store.snapshot_state() == expected_state
-
-    # 7. Vérification finale de l'intégrité SHA-256 du fichier L0 sur disque
-    assert vault.verify_source_integrity(
-        expected_state["sources"][0]["file_path"],
-        expected_state["sources"][0]["sha256_hash"],
+    claim, _evidence = svc.propose_claim_from_segment(
+        claim_text=f"Suivi confidentiel : {secret_phrase}.",
+        claim_type=ClaimType.FACT,
+        source_id=src.source_id,
+        segment=segs[0],
+        evidence_quote=secret_phrase,
+        actor_id="user:cli",
+        author_ref="user",
+        box_id=sens_box.box_id,
+        user_stance=UserStance.BELIEF,
     )
-    db.dispose()
+    assert claim.domain_sensitivity == DomainSensitivity.SENSITIVE
+
+    # Anti-auto-citation : source soumise via MCP -> agent_submitted -> exploratory obligatoire
+    mcp_src, mcp_segs, _ = svc.capture_and_freeze(
+        "Hypothèse proposée par client MCP.",
+        source_type=SourceType.AGENT_REPORT,
+        capture_channel=CaptureChannel.MCP,
+        actor_id="mcp:claude_code",
+    )
+    assert mcp_src.trust_tier == TrustTier.AGENT_SUBMITTED
+    mcp_claim, _ = svc.propose_claim_from_segment(
+        claim_text="Hypothèse MCP exploratoire.",
+        claim_type=ClaimType.POSITION,
+        source_id=mcp_src.source_id,
+        segment=mcp_segs[0],
+        evidence_quote="Hypothèse proposée par client MCP.",
+        actor_id="mcp:claude_code",
+        author_ref="mcp:claude_code",
+    )
+    assert mcp_claim.epistemic_class == EpistemicClass.EXPLORATORY
+
+    # Export JSONL Git de brain.db : zéro trace du secret sensible
+    backup_path = svc.vault.export_events_backup(svc.store)
+    assert secret_phrase not in backup_path.read_text(encoding="utf-8")
+    assert secret_phrase.encode("utf-8") not in settings.db_path.read_bytes()
+
+    # Purge physique de la box sensible
+    tombstone = svc.purge_sensitive_box(sens_box.box_id, actor_id="user:cli")
+    assert tombstone.event_type.value == "BOX_PURGED"
+    assert not silo_sqlite.exists()
+    assert not (settings.vault_sensitive_dir / "health-private").exists()
+    assert secret_phrase.encode("utf-8") not in settings.db_path.read_bytes()
+
+    svc.close()

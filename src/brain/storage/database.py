@@ -1,15 +1,17 @@
-"""Schéma SQLite (mode WAL), modèles ORM SQLAlchemy 2.0 et gestionnaire de session."""
+"""Schéma SQLite v1.2.1 (23 tables, WAL, contraintes CHECK, BEGIN IMMEDIATE & silos sensibles)."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from sqlalchemy import (
+    CheckConstraint,
     Float,
     ForeignKey,
     Index,
     Integer,
     Text,
+    UniqueConstraint,
     create_engine,
     event,
     text,
@@ -22,83 +24,266 @@ class Base(DeclarativeBase):
     """Base déclarative SQLAlchemy 2.0."""
 
 
-class MemoryEventRow(Base):
-    """1. Journal d'événements append-only (source de vérité de l'état)."""
+# ----------------------------------------------------------------------
+# 1. Acteurs & Journal canonique (§5.1)
+# ----------------------------------------------------------------------
 
+
+class ActorRow(Base):
+    __tablename__ = "actors"
+
+    actor_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    actor_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    may_write_user_voice: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    may_resolve: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    api_key_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revoked_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class MemoryEventRow(Base):
     __tablename__ = "memory_events"
 
-    event_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     event_type: Mapped[str] = mapped_column(Text, nullable=False)
-    actor_id: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_id: Mapped[str] = mapped_column(Text, ForeignKey("actors.actor_id"), nullable=False)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = (
         Index("idx_memory_events_type_created", "event_type", "created_at"),
+        Index("idx_memory_events_actor", "actor_id"),
+        {"sqlite_autoincrement": True},
     )
 
 
-class BoxRow(Base):
-    """5a. Boxes dynamiques."""
+# ----------------------------------------------------------------------
+# 2. Boxes dynamiques & Liaisons (§5.4)
+# ----------------------------------------------------------------------
 
+
+class BoxRow(Base):
     __tablename__ = "boxes"
 
     box_id: Mapped[str] = mapped_column(Text, primary_key=True)
     slug: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     display_name: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False)
+    is_sensitive: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    db_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    volatility_tier: Mapped[str] = mapped_column(Text, nullable=False, default="slow_moving")
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
 
 
-class SourceRow(Base):
-    """2. L0 : Sources immuables (pointeurs vers vault/sources/)."""
+class BoxBindingRow(Base):
+    __tablename__ = "box_bindings"
 
+    binding_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    box_id: Mapped[str] = mapped_column(Text, ForeignKey("boxes.box_id"), nullable=False)
+    binding_type: Mapped[str] = mapped_column(Text, nullable=False)
+    binding_value: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("binding_type", "binding_value", name="uq_box_bindings_type_value"),
+    )
+
+
+# ----------------------------------------------------------------------
+# 3. Sources, Segments, Dépendances & Embeddings (§5.2)
+# ----------------------------------------------------------------------
+
+
+class SourceRow(Base):
     __tablename__ = "sources"
 
     source_id: Mapped[str] = mapped_column(Text, primary_key=True)
     file_path: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    attachment_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     sha256_hash: Mapped[str] = mapped_column(Text, nullable=False)
     source_type: Mapped[str] = mapped_column(Text, nullable=False)
-    author_voice: Mapped[str] = mapped_column(Text, nullable=False)
+    source_origin: Mapped[str] = mapped_column(Text, nullable=False)
+    capture_channel: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_id: Mapped[str] = mapped_column(Text, ForeignKey("actors.actor_id"), nullable=False)
     box_id: Mapped[str | None] = mapped_column(Text, ForeignKey("boxes.box_id"), nullable=True)
+    sensitivity_level: Mapped[str] = mapped_column(Text, nullable=False, default="normal")
     trust_tier: Mapped[str] = mapped_column(Text, nullable=False)
+    extraction_policy: Mapped[str] = mapped_column(Text, nullable=False, default="own_segments")
     captured_at: Mapped[str] = mapped_column(Text, nullable=False)
 
 
-class ClaimRow(Base):
-    """3. L1 : Affirmations atomiques."""
+class SourceSegmentRow(Base):
+    __tablename__ = "source_segments"
 
+    segment_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    source_id: Mapped[str] = mapped_column(Text, ForeignKey("sources.source_id"), nullable=False)
+    seg_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    char_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    char_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    speaker: Mapped[str] = mapped_column(Text, nullable=False)
+    origin_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    voice: Mapped[str] = mapped_column(Text, nullable=False)
+    parser_version: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("source_id", "seg_index", name="uq_source_segments_source_idx"),
+    )
+
+
+class SourceDependencyRow(Base):
+    __tablename__ = "source_dependencies"
+
+    dep_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    from_source_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("sources.source_id"), nullable=False
+    )
+    to_source_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("sources.source_id"), nullable=False
+    )
+    dependency_type: Mapped[str] = mapped_column(Text, nullable=False)
+    p_dep: Mapped[float] = mapped_column(Float, nullable=False)
+    signals_json: Mapped[str] = mapped_column(Text, nullable=False)
+    detector_version: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class EmbeddingModelRow(Base):
+    __tablename__ = "embedding_models"
+
+    embedding_model_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    dim: Mapped[int] = mapped_column(Integer, nullable=False)
+    active: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class SourceChunkRow(Base):
+    __tablename__ = "source_chunks"
+
+    chunk_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    source_id: Mapped[str] = mapped_column(Text, ForeignKey("sources.source_id"), nullable=False)
+    segment_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("source_segments.segment_id"), nullable=True
+    )
+    char_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    char_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    embedding_model_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("embedding_models.embedding_model_id"), nullable=False
+    )
+
+
+# ----------------------------------------------------------------------
+# 4. Claims, Embeddings, Preuves & Usage (§5.2 & §5.3)
+# ----------------------------------------------------------------------
+
+
+class ClaimRow(Base):
     __tablename__ = "claims"
 
     claim_id: Mapped[str] = mapped_column(Text, primary_key=True)
     claim_text: Mapped[str] = mapped_column(Text, nullable=False)
     claim_type: Mapped[str] = mapped_column(Text, nullable=False)
+    user_stance: Mapped[str | None] = mapped_column(Text, nullable=True)
+    epistemic_mode: Mapped[str] = mapped_column(Text, nullable=False, default="asserted")
+    attribution: Mapped[str | None] = mapped_column(Text, nullable=True)
+    qualifier: Mapped[str | None] = mapped_column(Text, nullable=True)
     voice: Mapped[str] = mapped_column(Text, nullable=False)
-    author_id: Mapped[str] = mapped_column(Text, nullable=False)
-    source_id: Mapped[str] = mapped_column(Text, ForeignKey("sources.source_id"), nullable=False)
-    evidence_quote: Mapped[str] = mapped_column(Text, nullable=False)
-    evidence_char_start: Mapped[int] = mapped_column(Integer, nullable=False)
-    evidence_char_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    proposed_by: Mapped[str] = mapped_column(Text, ForeignKey("actors.actor_id"), nullable=False)
+    author_ref: Mapped[str] = mapped_column(Text, nullable=False)
     box_id: Mapped[str | None] = mapped_column(Text, ForeignKey("boxes.box_id"), nullable=True)
     scope: Mapped[str] = mapped_column(Text, nullable=False, default="box_local")
     domain_sensitivity: Mapped[str] = mapped_column(Text, nullable=False, default="normal")
-    review_status: Mapped[str] = mapped_column(Text, nullable=False)
-    valid_from: Mapped[str] = mapped_column(Text, nullable=False)
+    volatility_override: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    review_state: Mapped[str] = mapped_column(Text, nullable=False)
+    rejection_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
+    refutation_rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    epistemic_class: Mapped[str] = mapped_column(Text, nullable=False, default="standard")
+    needs_recheck: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    expired_unreviewed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    derived_by_model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    derived_by_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    derived_by_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    valid_from: Mapped[str | None] = mapped_column(Text, nullable=True)
     valid_to: Mapped[str | None] = mapped_column(Text, nullable=True)
     learned_at: Mapped[str] = mapped_column(Text, nullable=False)
-    access_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    last_accessed_at: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (
+        CheckConstraint(
+            "rejection_kind IS NULL OR review_state = 'rejected'",
+            name="ck_claims_rejection_requires_rejected",
+        ),
+        CheckConstraint(
+            "rejection_kind <> 'refuted' OR refutation_rationale IS NOT NULL",
+            name="ck_claims_refuted_requires_rationale",
+        ),
+        CheckConstraint(
+            "epistemic_mode <> 'reported' OR attribution IS NOT NULL",
+            name="ck_claims_reported_requires_attribution",
+        ),
         Index("idx_claims_box_scope", "box_id", "scope"),
-        Index("idx_claims_review_status", "review_status"),
-        Index("idx_claims_source_id", "source_id"),
+        Index("idx_claims_review_state", "review_state"),
+        Index("idx_claims_voice", "voice"),
     )
 
 
-class RelationRow(Base):
-    """4. L2 : Graphe épistémique (arêtes typées + tensions)."""
+class ClaimEmbeddingRow(Base):
+    """23e table (§5.2) : suivi versionné des embeddings de claims."""
 
+    __tablename__ = "claim_embeddings"
+
+    claim_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("claims.claim_id"), primary_key=True
+    )
+    embedding_model_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("embedding_models.embedding_model_id"), nullable=False
+    )
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class ClaimEvidenceRow(Base):
+    __tablename__ = "claim_evidence"
+
+    evidence_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    claim_id: Mapped[str] = mapped_column(Text, ForeignKey("claims.claim_id"), nullable=False)
+    source_id: Mapped[str] = mapped_column(Text, ForeignKey("sources.source_id"), nullable=False)
+    segment_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("source_segments.segment_id"), nullable=False
+    )
+    quote: Mapped[str] = mapped_column(Text, nullable=False)
+    char_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    char_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_primary: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    source_origin: Mapped[str] = mapped_column(Text, nullable=False)
+    nli_verdict: Mapped[str | None] = mapped_column(Text, nullable=True)
+    nli_model_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verified_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (
+        Index("idx_claim_evidence_claim", "claim_id"),
+        Index("idx_claim_evidence_source", "source_id"),
+    )
+
+
+class ClaimUsageRow(Base):
+    __tablename__ = "claim_usage"
+
+    claim_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("claims.claim_id"), primary_key=True
+    )
+    cited_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_cited_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# ----------------------------------------------------------------------
+# 5. Graphe épistémique, Concepts, Apprentissage & Digest (§5.4)
+# ----------------------------------------------------------------------
+
+
+class RelationRow(Base):
     __tablename__ = "relations"
 
     relation_id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -106,8 +291,11 @@ class RelationRow(Base):
     to_claim_id: Mapped[str] = mapped_column(Text, ForeignKey("claims.claim_id"), nullable=False)
     relation_type: Mapped[str] = mapped_column(Text, nullable=False)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
+    detected_by: Mapped[str] = mapped_column(Text, ForeignKey("actors.actor_id"), nullable=False)
     is_tension: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tension_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
     tension_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    snoozed_until: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = (
@@ -118,8 +306,6 @@ class RelationRow(Base):
 
 
 class ConceptRow(Base):
-    """5b. Concepts de l'ontologie induite par l'usage."""
-
     __tablename__ = "concepts"
 
     concept_id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -130,8 +316,6 @@ class ConceptRow(Base):
 
 
 class ClaimConceptRow(Base):
-    """5c. Table d'association N-N entre claims et concepts."""
-
     __tablename__ = "claim_concepts"
 
     claim_id: Mapped[str] = mapped_column(
@@ -142,9 +326,20 @@ class ClaimConceptRow(Base):
     )
 
 
-class LearningStateRow(Base):
-    """6a. État d'apprentissage et répétition espacée."""
+class ConceptRelationRow(Base):
+    __tablename__ = "concept_relations"
 
+    from_concept_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("concepts.concept_id"), primary_key=True
+    )
+    to_concept_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("concepts.concept_id"), primary_key=True
+    )
+    relation_type: Mapped[str] = mapped_column(Text, primary_key=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class LearningStateRow(Base):
     __tablename__ = "learning_state"
 
     concept_id: Mapped[str] = mapped_column(
@@ -153,17 +348,72 @@ class LearningStateRow(Base):
     mastery_level: Mapped[str] = mapped_column(Text, nullable=False)
     error_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     next_review_at: Mapped[str | None] = mapped_column(Text, nullable=True)
-    ease_factor: Mapped[float] = mapped_column(Float, nullable=False, default=2.5)
+    fsrs_state: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+
+
+class DigestItemRow(Base):
+    __tablename__ = "digest_items"
+
+    item_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    item_type: Mapped[str] = mapped_column(Text, nullable=False)
+    ref_id: Mapped[str] = mapped_column(Text, nullable=False)
+    priority_tier: Mapped[int] = mapped_column(Integer, nullable=False)
+    priority_inputs_json: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    decision: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    decided_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# ----------------------------------------------------------------------
+# 6. Tables opérationnelles (Hors rejeu & Hors Git, §5.4)
+# ----------------------------------------------------------------------
+
+
+class ExposureTelemetryRow(Base):
+    __tablename__ = "exposure_telemetry"
+
+    claim_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("claims.claim_id"), primary_key=True
+    )
+    exposed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    exposed_since_last_decision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_exposed_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    escalated_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SessionBufferRow(Base):
+    __tablename__ = "session_buffer"
+
+    buffer_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    file_path: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_id: Mapped[str] = mapped_column(Text, ForeignKey("actors.actor_id"), nullable=False)
+    box_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    captured_at: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class SourcePipelineRow(Base):
+    __tablename__ = "source_pipeline"
+
+    source_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("sources.source_id"), primary_key=True
+    )
+    stage: Mapped[str] = mapped_column(Text, primary_key=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class LLMUsageRow(Base):
-    """6b. Suivi des consommations et coûts LLM."""
-
     __tablename__ = "llm_usage"
 
     usage_id: Mapped[str] = mapped_column(Text, primary_key=True)
     pipeline_name: Mapped[str] = mapped_column(Text, nullable=False)
+    source_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     model_id: Mapped[str] = mapped_column(Text, nullable=False)
+    sensitivity_route: Mapped[str] = mapped_column(Text, nullable=False, default="normal")
     tokens_in: Mapped[int] = mapped_column(Integer, nullable=False)
     tokens_cached: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     tokens_out: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -171,8 +421,13 @@ class LLMUsageRow(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+# ----------------------------------------------------------------------
+# Moteur SQLite, BEGIN IMMEDIATE & Silos de boxes sensibles (§5, §8)
+# ----------------------------------------------------------------------
+
+
 def _configure_sqlite_pragmas(engine: Engine, *, enable_wal: bool) -> None:
-    """Active les pragmas SQLite (foreign_keys, WAL, busy_timeout) sur chaque connexion."""
+    """Active `foreign_keys=ON`, `busy_timeout=5000` et WAL sur chaque connexion SQLite."""
 
     @event.listens_for(engine, "connect")
     def _on_connect(dbapi_connection, _connection_record) -> None:
@@ -201,7 +456,7 @@ def create_db_engine(db_path: Path | str) -> Engine:
 
 
 class DatabaseManager:
-    """Encapsule le moteur SQLite et la fabrique de sessions transactionnelles."""
+    """Encapsule le moteur SQLite, `BEGIN IMMEDIATE` et la fabrique de silos sensibles."""
 
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = db_path
@@ -212,25 +467,53 @@ class DatabaseManager:
             class_=Session,
         )
 
+    @classmethod
+    def for_sensitive_box(cls, sensitive_db_dir: Path, slug: str) -> "DatabaseManager":
+        """Ouvre/crée un silo SQLite autonome `box_<slug>.sqlite` (Option 4A, zéro ATTACH)."""
+        silo_path = sensitive_db_dir / f"box_{slug}.sqlite"
+        manager = cls(silo_path)
+        manager.init_schema()
+        return manager
+
     def init_schema(self) -> None:
-        """Crée toutes les tables du schéma si elles n'existent pas encore."""
+        """Crée les 23 tables du schéma v1.2.1 si elles n'existent pas encore."""
         Base.metadata.create_all(self.engine)
 
     @contextmanager
-    def session(self) -> Iterator[Session]:
-        """Fournit une session avec commit/rollback automatique."""
-        sess = self._session_factory()
-        try:
-            yield sess
-            sess.commit()
-        except Exception:
-            sess.rollback()
-            raise
-        finally:
-            sess.close()
+    def session(self, *, immediate: bool = False) -> Iterator[Session]:
+        """Fournit une session transactionnelle (avec `BEGIN IMMEDIATE` si écriture event store)."""
+        if not immediate:
+            sess = self._session_factory()
+            try:
+                yield sess
+                sess.commit()
+            except Exception:
+                sess.rollback()
+                raise
+            finally:
+                sess.close()
+            return
+
+        # Mode BEGIN IMMEDIATE (§5 & §10.1) sans conflit avec l'autobegin implicite de pysqlite
+        with self.engine.execution_options(isolation_level="AUTOCOMMIT").connect() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            sess = Session(bind=conn, expire_on_commit=False)
+            try:
+                yield sess
+                sess.flush()
+                conn.exec_driver_sql("COMMIT")
+            except Exception:
+                try:
+                    sess.rollback()
+                finally:
+                    if conn.in_transaction():
+                        conn.exec_driver_sql("ROLLBACK")
+                raise
+            finally:
+                sess.close()
 
     def get_journal_mode(self) -> str:
-        """Retourne le mode de journalisation SQLite actif (ex: 'wal' ou 'memory')."""
+        """Retourne le mode de journalisation SQLite actif (`wal` ou `memory`)."""
         with self.engine.connect() as conn:
             result = conn.execute(text("PRAGMA journal_mode;")).scalar_one()
             return str(result).lower()
