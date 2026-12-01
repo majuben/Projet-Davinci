@@ -1,61 +1,122 @@
-"""Modèles Pydantic v2 du domaine (alignés sur le schéma Section 5 d'architecture.md)."""
+"""Modèles Pydantic v2 du domaine (alignés sur architecture.md v1.2, §5)."""
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from brain.domain.ontology import (
+    ActorKind,
     AuthorVoice,
     BoxStatus,
+    CaptureChannel,
     ClaimScope,
     ClaimType,
     ConceptStatus,
+    DependencyType,
+    DigestItemStatus,
     DomainSensitivity,
+    EpistemicClass,
+    EpistemicMode,
     EventType,
+    ExtractionPolicy,
     MasteryLevel,
+    NliVerdict,
+    RejectionKind,
     RelationType,
-    ReviewStatus,
+    ReviewState,
+    SegmentOriginKind,
+    SegmentSpeaker,
     SourceType,
+    TensionKind,
     TensionStatus,
     TrustTier,
+    UserStance,
+    VolatilityTier,
+    format_utc_iso,
     generate_uuidv7,
-    validate_voice_status_pair,
+    utc_now,
 )
 
 _SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-def system_now() -> datetime:
-    """Retourne l'horodatage courant à l'heure du système (timezone locale incluse)."""
-    return datetime.now().astimezone()
+def _ensure_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+class Actor(BaseModel):
+    """Acteur authentifié (§5.1) dont les droits déterminent la voix et la validation."""
+
+    actor_id: str = Field(min_length=1)
+    actor_kind: ActorKind
+    may_write_user_voice: bool = False
+    may_resolve: bool = False
+    api_key_hash: str | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+
+    @model_validator(mode="after")
+    def _validate_rights(self) -> "Actor":
+        if self.may_resolve and self.actor_kind != ActorKind.HUMAN_CHANNEL:
+            raise ValueError("Seul un acteur 'human_channel' peut avoir may_resolve=True.")
+        if self.may_write_user_voice and self.actor_kind not in (
+            ActorKind.HUMAN_CHANNEL,
+            ActorKind.TRUSTED_HOOK,
+        ):
+            raise ValueError(
+                "Seul un 'human_channel' ou 'trusted_hook' peut écrire sur la voix 'user'."
+            )
+        return self
 
 
 class MemoryEvent(BaseModel):
-    """Événement immuable du journal `memory_events` (source de vérité de l'état)."""
+    """Événement métier immuable de `memory_events` (§5.1, horodatage UTC fixe `...Z`)."""
 
     model_config = ConfigDict(frozen=True)
 
+    seq: int | None = None
     event_id: str = Field(default_factory=generate_uuidv7)
+    schema_version: int = Field(default=1, ge=1)
     event_type: EventType
     actor_id: str = Field(min_length=1)
     payload: dict[str, Any]
-    created_at: datetime = Field(default_factory=system_now)
+    created_at: datetime = Field(default_factory=utc_now)
+
+    @field_validator("created_at")
+    @classmethod
+    def _normalize_utc(cls, value: datetime) -> datetime:
+        return _ensure_utc(value)
+
+    @field_serializer("created_at")
+    def _serialize_created_at(self, value: datetime) -> str:
+        return format_utc_iso(value)
 
 
 class Source(BaseModel):
-    """Niveau 3 (L0) — Source brute immuable stockée dans `vault/sources/`."""
+    """Niveau 3 (L0) — Source brute immuable (sans `author_voice`, portée par les segments)."""
 
     source_id: str = Field(default_factory=generate_uuidv7)
     file_path: str = Field(min_length=1, description="Chemin relatif à vault/sources/.")
     sha256_hash: str
     source_type: SourceType
-    author_voice: AuthorVoice
+    source_origin: str = Field(min_length=1)
+    capture_channel: CaptureChannel
+    actor_id: str = Field(min_length=1)
     box_id: str | None = None
     trust_tier: TrustTier
-    captured_at: datetime = Field(default_factory=system_now)
+    extraction_policy: ExtractionPolicy = ExtractionPolicy.OWN_SEGMENTS
+    captured_at: datetime = Field(default_factory=utc_now)
 
     @field_validator("sha256_hash")
     @classmethod
@@ -66,49 +127,144 @@ class Source(BaseModel):
         return lowered
 
 
+class SourceSegment(BaseModel):
+    """Segment L0 portant l'attribution du locuteur et la voix dérivée (§5.2)."""
+
+    segment_id: str = Field(default_factory=generate_uuidv7)
+    source_id: str = Field(min_length=1)
+    seg_index: int = Field(ge=0)
+    char_start: int = Field(ge=0)
+    char_end: int = Field(gt=0)
+    speaker: SegmentSpeaker
+    origin_kind: SegmentOriginKind
+    voice: AuthorVoice
+    parser_version: str = Field(default="v1")
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> "SourceSegment":
+        if self.char_end <= self.char_start:
+            raise ValueError("char_end doit être strictement supérieur à char_start.")
+        return self
+
+
+class SourceDependency(BaseModel):
+    """Dépendance entre deux sources pour le clustering B+ (§5.2)."""
+
+    dep_id: str = Field(default_factory=generate_uuidv7)
+    from_source_id: str = Field(min_length=1)
+    to_source_id: str = Field(min_length=1)
+    dependency_type: DependencyType
+    p_dep: float = Field(default=1.0, ge=0.0, le=1.0)
+    signals: dict[str, Any] = Field(default_factory=dict)
+    detector_version: str = Field(default="v1")
+    created_at: datetime = Field(default_factory=utc_now)
+
+    @model_validator(mode="after")
+    def _validate_diff(self) -> "SourceDependency":
+        if self.from_source_id == self.to_source_id:
+            raise ValueError("Une source ne peut pas dépendre d'elle-même.")
+        return self
+
+
 class Claim(BaseModel):
-    """Niveau 4 (L1) — Affirmation atomique avec preuve exacte dans une source L0."""
+    """Niveau 4 (L1) — Affirmation atomique à états orthogonaux et traçabilité 10–15 ans."""
 
     claim_id: str = Field(default_factory=generate_uuidv7)
     claim_text: str = Field(min_length=1)
     claim_type: ClaimType
+    user_stance: UserStance | None = None
+    epistemic_mode: EpistemicMode = EpistemicMode.ASSERTED
+    attribution: str | None = None
+    qualifier: str | None = None
     voice: AuthorVoice
-    author_id: str = Field(min_length=1)
-    source_id: str = Field(min_length=1)
-    evidence_quote: str = Field(min_length=1)
-    evidence_char_start: int = Field(ge=0)
-    evidence_char_end: int = Field(gt=0)
+    proposed_by: str = Field(min_length=1)
+    author_ref: str = Field(min_length=1)
     box_id: str | None = None
     scope: ClaimScope = ClaimScope.BOX_LOCAL
     domain_sensitivity: DomainSensitivity = DomainSensitivity.NORMAL
-    review_status: ReviewStatus
-    valid_from: datetime = Field(default_factory=system_now)
+    volatility_tier: VolatilityTier | None = None
+
+    # États orthogonaux
+    review_state: ReviewState
+    rejection_kind: RejectionKind | None = None
+    refutation_rationale: str | None = None
+    epistemic_class: EpistemicClass = EpistemicClass.STANDARD
+    needs_recheck: bool = False
+    expired_unreviewed: bool = False
+
+    # Traçabilité 10-15 ans
+    derived_by_model: str | None = None
+    derived_by_prompt_version: str | None = None
+
+    # Bi-temporel
+    valid_from: datetime | None = None
     valid_to: datetime | None = None
-    learned_at: datetime = Field(default_factory=system_now)
-    access_count: int = Field(default=0, ge=0)
-    last_accessed_at: datetime | None = None
+    learned_at: datetime = Field(default_factory=utc_now)
 
     @model_validator(mode="after")
     def _validate_invariants(self) -> "Claim":
-        if self.evidence_char_end <= self.evidence_char_start:
-            raise ValueError("evidence_char_end doit être strictement supérieur à evidence_char_start.")
-        if self.valid_to is not None and self.valid_to < self.valid_from:
+        if self.rejection_kind is not None and self.review_state != ReviewState.REJECTED:
+            raise ValueError("rejection_kind ne peut être défini que si review_state='rejected'.")
+        if self.rejection_kind == RejectionKind.REFUTED and (
+            self.refutation_rationale is None or not self.refutation_rationale.strip()
+        ):
+            raise ValueError("rejection_kind='refuted' exige un refutation_rationale non vide.")
+        if self.epistemic_mode == EpistemicMode.REPORTED and (
+            self.attribution is None or not self.attribution.strip()
+        ):
+            raise ValueError("epistemic_mode='reported' exige une attribution non vide.")
+        if self.user_stance is not None and self.voice != AuthorVoice.USER:
+            raise ValueError("user_stance ne s'applique qu'à un claim de voix 'user'.")
+        if self.valid_from is not None and self.valid_to is not None and self.valid_to < self.valid_from:
             raise ValueError("valid_to ne peut pas être antérieur à valid_from.")
-        validate_voice_status_pair(self.voice, self.review_status)
         return self
 
 
+class ClaimEvidence(BaseModel):
+    """Preuve exacte reliant un claim à un segment L0 (§5.3)."""
+
+    evidence_id: str = Field(default_factory=generate_uuidv7)
+    claim_id: str = Field(min_length=1)
+    source_id: str = Field(min_length=1)
+    segment_id: str = Field(min_length=1)
+    quote: str = Field(min_length=1)
+    char_start: int = Field(ge=0)
+    char_end: int = Field(gt=0)
+    is_primary: bool = True
+    nli_verdict: NliVerdict | None = None
+    nli_model_id: str | None = None
+    derived_by_prompt_version: str | None = None
+    verified_at: datetime = Field(default_factory=utc_now)
+
+    @model_validator(mode="after")
+    def _validate_quote_bounds(self) -> "ClaimEvidence":
+        if self.char_end <= self.char_start:
+            raise ValueError("char_end doit être strictement supérieur à char_start.")
+        return self
+
+
+class ClaimUsage(BaseModel):
+    """Projection d'usage utile issue uniquement de `CLAIM_CITED` (§5.3)."""
+
+    claim_id: str = Field(min_length=1)
+    cited_count: int = Field(default=0, ge=0)
+    last_cited_at: datetime | None = None
+
+
 class Relation(BaseModel):
-    """Niveau 4 (L2) — Arête épistémique typée entre deux claims (+ tensions)."""
+    """Arête épistémique L2 entre deux claims (§5.4)."""
 
     relation_id: str = Field(default_factory=generate_uuidv7)
     from_claim_id: str = Field(min_length=1)
     to_claim_id: str = Field(min_length=1)
     relation_type: RelationType
     rationale: str = Field(min_length=1)
+    detected_by: str = Field(min_length=1)
     is_tension: bool = False
+    tension_kind: TensionKind | None = None
     tension_status: TensionStatus | None = None
-    created_at: datetime = Field(default_factory=system_now)
+    snoozed_until: datetime | None = None
+    created_at: datetime = Field(default_factory=utc_now)
 
     @model_validator(mode="after")
     def _validate_relation(self) -> "Relation":
@@ -116,19 +272,23 @@ class Relation(BaseModel):
             raise ValueError("Une relation ne peut pas relier un claim à lui-même.")
         if self.is_tension and self.tension_status is None:
             raise ValueError("Une relation marquée is_tension=True exige un tension_status.")
-        if not self.is_tension and self.tension_status is not None:
-            raise ValueError("tension_status ne peut être défini que si is_tension=True.")
+        if not self.is_tension and (self.tension_status is not None or self.tension_kind is not None):
+            raise ValueError("tension_status / tension_kind exigent is_tension=True.")
+        if self.snoozed_until is not None and self.tension_status != TensionStatus.DEFERRED_INVESTIGATE:
+            raise ValueError("snoozed_until n'est valide que si tension_status='deferred_investigate'.")
         return self
 
 
 class Box(BaseModel):
-    """Contexte dynamique isolé (`box_local`)."""
+    """Contexte dynamique isolé (§5.4)."""
 
     box_id: str = Field(default_factory=generate_uuidv7)
     slug: str = Field(min_length=1)
     display_name: str = Field(min_length=1)
     status: BoxStatus = BoxStatus.PROPOSED
-    created_at: datetime = Field(default_factory=system_now)
+    is_sensitive: bool = False
+    volatility_tier: VolatilityTier = VolatilityTier.SLOW_MOVING
+    created_at: datetime = Field(default_factory=utc_now)
 
     @field_validator("slug")
     @classmethod
@@ -140,9 +300,14 @@ class Box(BaseModel):
         return value
 
 
-class Concept(BaseModel):
-    """Concept de l'ontologie induite par l'usage (Bigger Picture)."""
+class BoxBinding(BaseModel):
+    box_id: str = Field(min_length=1)
+    binding_id: str = Field(default_factory=generate_uuidv7)
+    binding_type: str = Field(min_length=1)
+    binding_value: str = Field(min_length=1)
 
+
+class Concept(BaseModel):
     concept_id: str = Field(default_factory=generate_uuidv7)
     canonical_name: str = Field(min_length=1)
     aliases: list[str] = Field(default_factory=list)
@@ -150,24 +315,58 @@ class Concept(BaseModel):
     status: ConceptStatus = ConceptStatus.PROPOSED
 
 
-class LearningState(BaseModel):
-    """État de maîtrise et répétition espacée d'un concept."""
+class ConceptRelation(BaseModel):
+    from_concept_id: str = Field(min_length=1)
+    to_concept_id: str = Field(min_length=1)
+    relation_type: str = Field(min_length=1)
+    status: ConceptStatus = ConceptStatus.PROPOSED
 
+    @model_validator(mode="after")
+    def _validate_diff(self) -> "ConceptRelation":
+        if self.from_concept_id == self.to_concept_id:
+            raise ValueError("Une relation de concept ne peut pas être réflexive.")
+        return self
+
+
+class LearningState(BaseModel):
     concept_id: str = Field(min_length=1)
     mastery_level: MasteryLevel = MasteryLevel.SEEN
     error_count: int = Field(default=0, ge=0)
     next_review_at: datetime | None = None
-    ease_factor: float = Field(default=2.5, ge=1.3)
+    fsrs_state: dict[str, Any] | None = None
+
+
+class DigestItem(BaseModel):
+    item_id: str = Field(default_factory=generate_uuidv7)
+    item_type: str = Field(min_length=1)
+    ref_id: str = Field(min_length=1)
+    priority_tier: int = Field(ge=1)
+    priority_score: float
+    priority_inputs: dict[str, Any] = Field(default_factory=dict)
+    status: DigestItemStatus = DigestItemStatus.PENDING
+    decision: str | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+    decided_at: datetime | None = None
+
+
+class ExposureTelemetry(BaseModel):
+    """Télémétrie opérationnelle haute fréquence — hors `memory_events` (§5.4)."""
+
+    claim_id: str = Field(min_length=1)
+    exposed_count: int = Field(default=0, ge=0)
+    exposed_since_last_decision: int = Field(default=0, ge=0)
+    escalated_at: datetime | None = None
+    last_exposed_at: datetime | None = None
 
 
 class LLMUsage(BaseModel):
-    """Journal de consommation et coût des appels LiteLLM."""
-
     usage_id: str = Field(default_factory=generate_uuidv7)
     pipeline_name: str = Field(min_length=1)
+    source_id: str | None = None
     model_id: str = Field(min_length=1)
+    sensitivity_route: DomainSensitivity = DomainSensitivity.NORMAL
     tokens_in: int = Field(ge=0)
     tokens_cached: int = Field(default=0, ge=0)
     tokens_out: int = Field(ge=0)
     cost_usd: float = Field(ge=0.0)
-    created_at: datetime = Field(default_factory=system_now)
+    created_at: datetime = Field(default_factory=utc_now)

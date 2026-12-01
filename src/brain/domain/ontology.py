@@ -1,22 +1,59 @@
-"""Squelette épistémique fixe, transitions autorisées et garde-fous non négociables."""
+"""Squelette épistémique fixe v1.2, horloge UTC, UUIDv7 et dérivation voix/confiance."""
 
 import os
 import time
 import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
 from enum import StrEnum
 
-# Seuls 3 invariants système dans le Vault (aucune taxonomie codée en dur)
+# Seuls 3 invariants système dans le Vault (§2.5)
 SYSTEM_VAULT_INVARIANTS: tuple[str, ...] = ("self", "inbox", "archive")
 
-HUMAN_ACTOR_ID = "user"
+# Type d'horloge injectable pour des tests déterministes
+ClockFn = Callable[[], datetime]
 
 
 class OntologyViolationError(ValueError):
-    """Levée lorsqu'une opération viole un principe fondateur ou une transition autorisée."""
+    """Levée lorsqu'une opération viole un principe fondateur ou une règle épistémique."""
+
+
+def utc_now() -> datetime:
+    """Retourne l'horodatage courant en UTC."""
+    return datetime.now(UTC)
+
+
+def format_utc_iso(dt: datetime) -> str:
+    """Formate un datetime en ISO-8601 UTC à précision fixe (`...Z`), conforme §5.1."""
+    if dt.tzinfo is None:
+        utc_dt = dt.replace(tzinfo=UTC)
+    else:
+        utc_dt = dt.astimezone(UTC)
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def generate_uuidv7() -> str:
+    """Génère un identifiant UUIDv7 (RFC 9562) ordonné chronologiquement."""
+    unix_ms = time.time_ns() // 1_000_000
+    rand_bytes = bytearray(os.urandom(10))
+    rand_a = ((rand_bytes[0] & 0x0F) << 8) | rand_bytes[1]
+    rand_b = int.from_bytes(rand_bytes[2:10], "big") & ((1 << 62) - 1)
+    value = (unix_ms << 80) | (0x7 << 76) | (rand_a << 64) | (0b10 << 62) | rand_b
+    return str(uuid.UUID(int=value))
+
+
+class ActorKind(StrEnum):
+    """Catégorie d'acteur authentifié (§5.1)."""
+
+    HUMAN_CHANNEL = "human_channel"
+    TRUSTED_HOOK = "trusted_hook"
+    SYSTEM = "system"
+    AGENT = "agent"
+    MCP_CLIENT = "mcp_client"
 
 
 class AuthorVoice(StrEnum):
-    """Séparation stricte entre la voix de l'utilisateur et les connaissances augmentées."""
+    """Séparation stricte et dérivée des deux voix (§2.2)."""
 
     USER = "user"
     AUGMENTED = "augmented"
@@ -25,16 +62,65 @@ class AuthorVoice(StrEnum):
 class SourceType(StrEnum):
     USER_NOTE = "user_note"
     VOICE_TRANSCRIPT = "voice_transcript"
-    BOOK_CHAPTER = "book_chapter"
-    CODE_RETRO = "code_retro"
+    PEER_REVIEWED = "peer_reviewed"
+    TEXTBOOK = "textbook"
+    OFFICIAL_DOC = "official_doc"
+    PREPRINT = "preprint"
+    PRESS = "press"
+    BLOG = "blog"
+    CODE_SESSION = "code_session"
     AGENT_REPORT = "agent_report"
+    CODE_MAP = "code_map"
     WEB_CLIP = "web_clip"
+
+
+class CaptureChannel(StrEnum):
+    CLI = "cli"
+    TELEGRAM = "telegram"
+    CLAUDE_CODE_HOOK = "claude_code_hook"
+    IMPORT_LOCAL = "import_local"
+    FETCH_SOURCE = "fetch_source"
+    MCP = "mcp"
 
 
 class TrustTier(StrEnum):
     USER_VERBATIM = "user_verbatim"
     VERIFIED_REF = "verified_ref"
+    TOOL_GENERATED = "tool_generated"
     UNVERIFIED_WEB = "unverified_web"
+    AGENT_SUBMITTED = "agent_submitted"
+
+
+class ExtractionPolicy(StrEnum):
+    OWN_SEGMENTS = "own_segments"
+    ALL_SEGMENTS = "all_segments"
+    PASSAGES_ONLY = "passages_only"
+    ON_DEMAND = "on_demand"
+
+
+class SegmentSpeaker(StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+    EXTERNAL_AUTHOR = "external_author"
+    UNKNOWN = "unknown"
+
+
+class SegmentOriginKind(StrEnum):
+    OWN = "own"
+    QUOTED = "quoted"
+    ASSISTANT_TEXT = "assistant_text"
+    TOOL_OUTPUT = "tool_output"
+    EXTERNAL_TEXT = "external_text"
+
+
+class DependencyType(StrEnum):
+    CITES = "cites"
+    REPLICATES = "replicates"
+    SUMMARIZES = "summarizes"
+    CONTESTS = "contests"
+    SAME_AUTHOR = "same_author"
+    NEAR_DUPLICATE = "near_duplicate"
 
 
 class ClaimType(StrEnum):
@@ -47,6 +133,22 @@ class ClaimType(StrEnum):
     GAP = "gap"
 
 
+class UserStance(StrEnum):
+    BELIEF = "belief"
+    HYPOTHESIS = "hypothesis"
+    LEARNING_NOTE = "learning_note"
+    DECISION = "decision"
+    PREFERENCE = "preference"
+    QUESTION = "question"
+
+
+class EpistemicMode(StrEnum):
+    ASSERTED = "asserted"
+    REPORTED = "reported"
+    HYPOTHETICAL = "hypothetical"
+    QUESTION = "question"
+
+
 class ClaimScope(StrEnum):
     BOX_LOCAL = "box_local"
     GLOBAL_TRANSVERSAL = "global_transversal"
@@ -57,12 +159,36 @@ class DomainSensitivity(StrEnum):
     SENSITIVE = "sensitive"
 
 
-class ReviewStatus(StrEnum):
-    USER_VERBATIM = "user_verbatim"
+class VolatilityTier(StrEnum):
+    EPHEMERAL = "ephemeral"
+    FAST_MOVING = "fast_moving"
+    SLOW_MOVING = "slow_moving"
+    TIMELESS = "timeless"
+
+
+class ReviewState(StrEnum):
+    """État orthogonal de revue humaine (§5.3)."""
+
+    SELF_AUTHORED = "self_authored"
+    UNREVIEWED = "unreviewed"
     VALIDATED = "validated"
-    UNVALIDATED = "unvalidated"
     REJECTED = "rejected"
-    EXPIRED_UNREVIEWED = "expired_unreviewed"
+
+
+class RejectionKind(StrEnum):
+    GARBAGE = "garbage"
+    REFUTED = "refuted"
+
+
+class EpistemicClass(StrEnum):
+    STANDARD = "standard"
+    EXPLORATORY = "exploratory"
+
+
+class NliVerdict(StrEnum):
+    ENTAILS = "entails"
+    NEUTRAL = "neutral"
+    CONTRADICTS = "contradicts"
 
 
 class RelationType(StrEnum):
@@ -73,11 +199,19 @@ class RelationType(StrEnum):
     DEPENDS_ON = "depends_on"
 
 
+class TensionKind(StrEnum):
+    DIRECT_CONFLICT = "direct_conflict"
+    SCOPE_DIFFERENCE = "scope_difference"
+    TEMPORAL_DIFFERENCE = "temporal_difference"
+    SOURCE_DISAGREEMENT = "source_disagreement"
+
+
 class TensionStatus(StrEnum):
     OPEN = "open"
     RESOLVED_KEEP_USER = "resolved_keep_user"
     RESOLVED_ADOPT_NEW = "resolved_adopt_new"
     RESOLVED_COEXIST = "resolved_coexist"
+    DEFERRED_INVESTIGATE = "deferred_investigate"
 
 
 class BoxStatus(StrEnum):
@@ -86,6 +220,7 @@ class BoxStatus(StrEnum):
     COOLED = "cooled"
     ARCHIVED = "archived"
     DELETED = "deleted"
+    PURGED = "purged"
 
 
 class ConceptStatus(StrEnum):
@@ -100,157 +235,114 @@ class MasteryLevel(StrEnum):
     GAP = "gap"
 
 
+class DigestItemStatus(StrEnum):
+    PENDING = "pending"
+    DECIDED = "decided"
+    EXPIRED = "expired"
+
+
 class EventType(StrEnum):
+    """Événements métier canoniques de `memory_events` (§5.1).
+
+    Note : `CLAIM_EXPOSED` est volontairement exclu (télémétrie dans `exposure_telemetry`).
+    """
+
+    # Sources
     SOURCE_INGESTED = "SOURCE_INGESTED"
+    SOURCE_RELIABILITY_UPDATED = "SOURCE_RELIABILITY_UPDATED"
+    SOURCE_PURGED = "SOURCE_PURGED"
+
+    # Claims
     CLAIM_PROPOSED = "CLAIM_PROPOSED"
     CLAIM_VALIDATED = "CLAIM_VALIDATED"
     CLAIM_REJECTED = "CLAIM_REJECTED"
-    CLAIM_EXPIRED = "CLAIM_EXPIRED"
+    CLAIM_REOPENED = "CLAIM_REOPENED"
+    CLAIM_MARKED_RECHECK = "CLAIM_MARKED_RECHECK"
+    CLAIM_RECHECK_CLEARED = "CLAIM_RECHECK_CLEARED"
+    CLAIM_EXPIRED_UNREVIEWED = "CLAIM_EXPIRED_UNREVIEWED"
+    CLAIM_PROMOTED_GLOBAL = "CLAIM_PROMOTED_GLOBAL"
+
+    # Usage utile & escalade
+    CLAIM_CITED = "CLAIM_CITED"
+    DIGEST_ESCALATED = "DIGEST_ESCALATED"
+
+    # Relations
     RELATION_CREATED = "RELATION_CREATED"
     TENSION_RESOLVED = "TENSION_RESOLVED"
+    TENSION_DEFERRED = "TENSION_DEFERRED"
+
+    # Boxes & Concepts
+    BOX_PROPOSED = "BOX_PROPOSED"
     BOX_CREATED = "BOX_CREATED"
-    BOX_ACTIVATED = "BOX_ACTIVATED"
     BOX_COOLED = "BOX_COOLED"
     BOX_ARCHIVED = "BOX_ARCHIVED"
-    CLAIM_PROMOTED_GLOBAL = "CLAIM_PROMOTED_GLOBAL"
+    BOX_PURGED = "BOX_PURGED"
+    BOX_BOUND = "BOX_BOUND"
     CONCEPT_PROPOSED = "CONCEPT_PROPOSED"
     CONCEPT_VALIDATED = "CONCEPT_VALIDATED"
     CONCEPT_MERGED = "CONCEPT_MERGED"
+    CONCEPT_RELATION_PROPOSED = "CONCEPT_RELATION_PROPOSED"
+    CONCEPT_RELATION_VALIDATED = "CONCEPT_RELATION_VALIDATED"
+
+    # Apprentissage & Digest
+    LEARNING_ATTEMPT_RECORDED = "LEARNING_ATTEMPT_RECORDED"
+    DIGEST_ITEM_CREATED = "DIGEST_ITEM_CREATED"
+    DIGEST_ITEM_DECIDED = "DIGEST_ITEM_DECIDED"
+    DIGEST_ITEM_EXPIRED = "DIGEST_ITEM_EXPIRED"
 
 
-# Transitions autorisées pour `claims.review_status`
-ALLOWED_REVIEW_STATUS_TRANSITIONS: dict[ReviewStatus, frozenset[ReviewStatus]] = {
-    ReviewStatus.USER_VERBATIM: frozenset({ReviewStatus.USER_VERBATIM}),
-    ReviewStatus.UNVALIDATED: frozenset(
-        {
-            ReviewStatus.VALIDATED,
-            ReviewStatus.REJECTED,
-            ReviewStatus.EXPIRED_UNREVIEWED,
-        }
-    ),
-    ReviewStatus.EXPIRED_UNREVIEWED: frozenset(
-        {
-            ReviewStatus.VALIDATED,
-            ReviewStatus.REJECTED,
-        }
-    ),
-    ReviewStatus.VALIDATED: frozenset({ReviewStatus.REJECTED}),
-    ReviewStatus.REJECTED: frozenset(),
-}
-
-# Transitions autorisées pour `boxes.status`
-ALLOWED_BOX_STATUS_TRANSITIONS: dict[BoxStatus, frozenset[BoxStatus]] = {
-    BoxStatus.PROPOSED: frozenset({BoxStatus.ACTIVE, BoxStatus.ARCHIVED, BoxStatus.DELETED}),
-    BoxStatus.ACTIVE: frozenset({BoxStatus.COOLED, BoxStatus.ARCHIVED, BoxStatus.DELETED}),
-    BoxStatus.COOLED: frozenset({BoxStatus.ACTIVE, BoxStatus.ARCHIVED, BoxStatus.DELETED}),
-    BoxStatus.ARCHIVED: frozenset({BoxStatus.ACTIVE, BoxStatus.DELETED}),
-    BoxStatus.DELETED: frozenset(),
-}
-
-# Transitions autorisées pour `relations.tension_status`
-ALLOWED_TENSION_TRANSITIONS: dict[TensionStatus, frozenset[TensionStatus]] = {
-    TensionStatus.OPEN: frozenset(
-        {
-            TensionStatus.RESOLVED_KEEP_USER,
-            TensionStatus.RESOLVED_ADOPT_NEW,
-            TensionStatus.RESOLVED_COEXIST,
-        }
-    ),
-    TensionStatus.RESOLVED_KEEP_USER: frozenset(),
-    TensionStatus.RESOLVED_ADOPT_NEW: frozenset(),
-    TensionStatus.RESOLVED_COEXIST: frozenset(),
-}
-
-HUMAN_ONLY_EVENTS: frozenset[EventType] = frozenset(
-    {
-        EventType.CLAIM_VALIDATED,
-        EventType.CLAIM_REJECTED,
-        EventType.TENSION_RESOLVED,
-        EventType.CLAIM_PROMOTED_GLOBAL,
-        EventType.BOX_ACTIVATED,
-        EventType.CONCEPT_VALIDATED,
-        EventType.CONCEPT_MERGED,
-    }
-)
+# ----------------------------------------------------------------------
+# Dérivation stricte de la voix et du trust_tier (§2.2, §2.8, §5.2)
+# ----------------------------------------------------------------------
 
 
-def generate_uuidv7() -> str:
-    """Génère un identifiant UUIDv7 (RFC 9562) ordonné chronologiquement."""
-    unix_ms = time.time_ns() // 1_000_000
-    rand_bytes = bytearray(os.urandom(10))
-    # 48 bits timestamp ms | 4 bits version (0111) | 12 bits rand_a | 2 bits variant (10) | 62 bits rand_b
-    rand_a = ((rand_bytes[0] & 0x0F) << 8) | rand_bytes[1]
-    rand_b = int.from_bytes(rand_bytes[2:10], "big") & ((1 << 62) - 1)
-
-    value = (unix_ms << 80) | (0x7 << 76) | (rand_a << 64) | (0b10 << 62) | rand_b
-    return str(uuid.UUID(int=value))
+def derive_segment_voice(
+    origin_kind: SegmentOriginKind,
+    actor_may_write_user_voice: bool,
+) -> AuthorVoice:
+    """La voix est dérivée du segment et de l'acteur : jamais déclarée par l'appelant."""
+    if origin_kind == SegmentOriginKind.OWN and actor_may_write_user_voice:
+        return AuthorVoice.USER
+    return AuthorVoice.AUGMENTED
 
 
-def is_human_actor(actor_id: str) -> bool:
-    """Retourne True uniquement pour l'utilisateur humain."""
-    return actor_id == HUMAN_ACTOR_ID
+def derive_trust_tier(
+    actor_kind: ActorKind,
+    capture_channel: CaptureChannel,
+    source_type: SourceType,
+) -> TrustTier:
+    """Dérive le niveau de confiance d'une source depuis l'acteur, le canal et le type."""
+    # Anti-auto-citation (§2.8) : tout contenu soumis par un agent ou client MCP est `agent_submitted`
+    if actor_kind in (ActorKind.AGENT, ActorKind.MCP_CLIENT) or capture_channel == CaptureChannel.MCP:
+        return TrustTier.AGENT_SUBMITTED
 
+    if actor_kind == ActorKind.HUMAN_CHANNEL and capture_channel in (
+        CaptureChannel.CLI,
+        CaptureChannel.TELEGRAM,
+    ):
+        return TrustTier.USER_VERBATIM
 
-def assert_human_actor(actor_id: str, action: str) -> None:
-    """Interdit aux agents/workers d'exécuter une action réservée à l'humain."""
-    if not is_human_actor(actor_id):
-        raise OntologyViolationError(
-            f"L'acteur '{actor_id}' ne peut pas exécuter '{action}' : action réservée à '{HUMAN_ACTOR_ID}'."
-        )
+    if actor_kind == ActorKind.TRUSTED_HOOK and capture_channel == CaptureChannel.CLAUDE_CODE_HOOK:
+        if source_type == SourceType.CODE_MAP:
+            return TrustTier.TOOL_GENERATED
+        return TrustTier.USER_VERBATIM
 
+    if capture_channel == CaptureChannel.IMPORT_LOCAL and source_type in (
+        SourceType.PEER_REVIEWED,
+        SourceType.TEXTBOOK,
+        SourceType.OFFICIAL_DOC,
+        SourceType.PREPRINT,
+    ):
+        return TrustTier.VERIFIED_REF
 
-def validate_voice_status_pair(voice: AuthorVoice, status: ReviewStatus) -> None:
-    """Vérifie la cohérence stricte entre voix (`user` vs `augmented`) et statut."""
-    if voice == AuthorVoice.USER and status != ReviewStatus.USER_VERBATIM:
-        raise OntologyViolationError(
-            f"Un claim de voix 'user' doit avoir le statut 'user_verbatim', pas '{status}'."
-        )
-    if voice == AuthorVoice.AUGMENTED and status == ReviewStatus.USER_VERBATIM:
-        raise OntologyViolationError(
-            "Un claim de voix 'augmented' ne peut jamais avoir le statut 'user_verbatim'."
-        )
+    if source_type == SourceType.CODE_MAP:
+        return TrustTier.TOOL_GENERATED
 
+    if capture_channel == CaptureChannel.FETCH_SOURCE or source_type in (
+        SourceType.WEB_CLIP,
+        SourceType.BLOG,
+        SourceType.PRESS,
+    ):
+        return TrustTier.UNVERIFIED_WEB
 
-def validate_actor_claim_proposal(
-    actor_id: str,
-    voice: AuthorVoice,
-    review_status: ReviewStatus,
-) -> None:
-    """Applique les garde-fous lors de l'enregistrement d'un claim."""
-    validate_voice_status_pair(voice, review_status)
-    if not is_human_actor(actor_id):
-        if voice == AuthorVoice.USER:
-            raise OntologyViolationError(
-                f"L'acteur '{actor_id}' ne peut pas usurper la voix 'user'."
-            )
-        if review_status != ReviewStatus.UNVALIDATED:
-            raise OntologyViolationError(
-                f"L'acteur '{actor_id}' ne peut proposer que des claims 'unvalidated' (reçu '{review_status}')."
-            )
-
-
-def validate_review_transition(current: ReviewStatus, target: ReviewStatus) -> None:
-    """Vérifie qu'une transition de `review_status` est permise."""
-    allowed = ALLOWED_REVIEW_STATUS_TRANSITIONS[current]
-    if target not in allowed:
-        raise OntologyViolationError(
-            f"Transition de statut de revue interdite : '{current}' -> '{target}'."
-        )
-
-
-def validate_box_transition(current: BoxStatus, target: BoxStatus) -> None:
-    """Vérifie qu'une transition de `boxes.status` est permise."""
-    allowed = ALLOWED_BOX_STATUS_TRANSITIONS[current]
-    if target not in allowed:
-        raise OntologyViolationError(
-            f"Transition de statut de Box interdite : '{current}' -> '{target}'."
-        )
-
-
-def validate_tension_transition(current: TensionStatus, target: TensionStatus) -> None:
-    """Vérifie qu'une transition de `tension_status` est permise."""
-    allowed = ALLOWED_TENSION_TRANSITIONS[current]
-    if target not in allowed:
-        raise OntologyViolationError(
-            f"Transition de tension interdite : '{current}' -> '{target}'."
-        )
+    return TrustTier.VERIFIED_REF

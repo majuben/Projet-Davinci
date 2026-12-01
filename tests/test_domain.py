@@ -1,40 +1,55 @@
-"""Tests unitaires du domaine et des garde-fous épistémiques (Étape 1.2)."""
+"""Tests unitaires du domaine v1.2, dérivation voix/confiance et machine à états (Étape 1.A)."""
 
 import hashlib
 import uuid
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
 
 from brain.domain import (
+    Actor,
+    ActorKind,
     AuthorVoice,
     Box,
     BoxStatus,
+    CaptureChannel,
     Claim,
+    ClaimEvidence,
     ClaimScope,
     ClaimType,
     Concept,
+    ConceptRelation,
     ConceptStatus,
+    EpistemicClass,
+    EpistemicMode,
     EventType,
-    LearningState,
+    ExtractionPolicy,
     LLMUsage,
-    MasteryLevel,
     MemoryEvent,
     OntologyViolationError,
+    RejectionKind,
     Relation,
     RelationType,
-    ReviewStatus,
+    ReviewState,
+    SegmentOriginKind,
+    SegmentSpeaker,
     Source,
+    SourceSegment,
     SourceType,
+    TensionKind,
     TensionStatus,
     TrustTier,
+    UserStance,
+    VolatilityTier,
+    assert_actor_may_resolve,
+    derive_segment_voice,
+    derive_trust_tier,
+    format_utc_iso,
     generate_uuidv7,
-)
-from brain.domain.ontology import (
-    assert_human_actor,
-    validate_actor_claim_proposal,
     validate_box_transition,
+    validate_claim_proposal,
+    validate_claim_reopen,
     validate_review_transition,
     validate_tension_transition,
 )
@@ -42,199 +57,270 @@ from brain.domain.ontology import (
 SAMPLE_SHA = hashlib.sha256(b"contenu L0").hexdigest()
 
 
-def test_uuidv7_is_valid_and_ordered():
+def test_uuidv7_and_fixed_precision_utc_iso():
     id1 = generate_uuidv7()
     id2 = generate_uuidv7()
-
-    parsed = uuid.UUID(id1)
-    assert parsed.version == 7
+    assert uuid.UUID(id1).version == 7
     assert uuid.UUID(id2).version == 7
     assert id1 != id2
 
+    dt = datetime(2026, 12, 1, 18, 30, 0, 123, tzinfo=UTC)
+    assert format_utc_iso(dt) == "2026-12-01T18:30:00.000123Z"
 
-def test_source_requires_valid_sha256():
-    src = Source(
-        file_path="2026/11/note.md",
-        sha256_hash=SAMPLE_SHA.upper(),
-        source_type=SourceType.USER_NOTE,
-        author_voice=AuthorVoice.USER,
-        trust_tier=TrustTier.USER_VERBATIM,
+    ev = MemoryEvent(
+        event_type=EventType.SOURCE_INGESTED,
+        actor_id="user:cli",
+        payload={"source_id": "s1"},
+        created_at=dt,
     )
-    assert src.sha256_hash == SAMPLE_SHA
+    dumped = ev.model_dump(mode="json")
+    assert dumped["created_at"] == "2026-12-01T18:30:00.000123Z"
+    assert dumped["schema_version"] == 1
+    assert "CLAIM_EXPOSED" not in {e.value for e in EventType}
+    assert EventType.DIGEST_ESCALATED in EventType
+    assert EventType.CLAIM_CITED in EventType
 
+
+def test_actor_and_derivation_rules():
+    human = Actor(
+        actor_id="user:cli",
+        actor_kind=ActorKind.HUMAN_CHANNEL,
+        may_write_user_voice=True,
+        may_resolve=True,
+    )
+    hook = Actor(
+        actor_id="hook:claude_code",
+        actor_kind=ActorKind.TRUSTED_HOOK,
+        may_write_user_voice=True,
+        may_resolve=False,
+    )
+    mcp_client = Actor(actor_id="mcp:claude_code", actor_kind=ActorKind.MCP_CLIENT)
+
+    # Un client MCP / agent ne peut jamais avoir may_resolve ou may_write_user_voice
     with pytest.raises(ValidationError):
-        Source(
-            file_path="2026/11/note.md",
-            sha256_hash="invalid-hash",
-            source_type=SourceType.USER_NOTE,
-            author_voice=AuthorVoice.USER,
-            trust_tier=TrustTier.USER_VERBATIM,
-        )
+        Actor(actor_id="mcp:bad", actor_kind=ActorKind.MCP_CLIENT, may_resolve=True)
+    with pytest.raises(ValidationError):
+        Actor(actor_id="agent:bad", actor_kind=ActorKind.AGENT, may_write_user_voice=True)
+
+    # Dérivation stricte de la voix par segment + acteur
+    assert derive_segment_voice(SegmentOriginKind.OWN, human.may_write_user_voice) == AuthorVoice.USER
+    assert derive_segment_voice(SegmentOriginKind.OWN, hook.may_write_user_voice) == AuthorVoice.USER
+    assert derive_segment_voice(SegmentOriginKind.QUOTED, human.may_write_user_voice) == AuthorVoice.AUGMENTED
+    assert derive_segment_voice(SegmentOriginKind.ASSISTANT_TEXT, True) == AuthorVoice.AUGMENTED
+    assert derive_segment_voice(SegmentOriginKind.OWN, mcp_client.may_write_user_voice) == AuthorVoice.AUGMENTED
+
+    # Dérivation stricte du trust_tier (anti-auto-citation)
+    assert derive_trust_tier(ActorKind.MCP_CLIENT, CaptureChannel.MCP, SourceType.PEER_REVIEWED) == TrustTier.AGENT_SUBMITTED
+    assert derive_trust_tier(ActorKind.AGENT, CaptureChannel.CLI, SourceType.AGENT_REPORT) == TrustTier.AGENT_SUBMITTED
+    assert derive_trust_tier(ActorKind.HUMAN_CHANNEL, CaptureChannel.CLI, SourceType.USER_NOTE) == TrustTier.USER_VERBATIM
+    assert derive_trust_tier(ActorKind.HUMAN_CHANNEL, CaptureChannel.IMPORT_LOCAL, SourceType.TEXTBOOK) == TrustTier.VERIFIED_REF
+    assert derive_trust_tier(ActorKind.HUMAN_CHANNEL, CaptureChannel.FETCH_SOURCE, SourceType.WEB_CLIP) == TrustTier.UNVERIFIED_WEB
+    assert derive_trust_tier(ActorKind.TRUSTED_HOOK, CaptureChannel.CLAUDE_CODE_HOOK, SourceType.CODE_MAP) == TrustTier.TOOL_GENERATED
 
 
-def test_claim_enforces_voice_status_separation_and_quote_bounds():
-    user_claim = Claim(
-        claim_text="Je préfère SQLite en mode WAL pour la partie locale.",
-        claim_type=ClaimType.PREFERENCE,
-        voice=AuthorVoice.USER,
-        author_id="user",
-        source_id="src-1",
-        evidence_quote="SQLite en mode WAL",
-        evidence_char_start=11,
-        evidence_char_end=29,
-        review_status=ReviewStatus.USER_VERBATIM,
+def test_source_segment_claim_and_evidence_invariants():
+    src = Source(
+        file_path="2026/12/note.md",
+        sha256_hash=SAMPLE_SHA,
+        source_type=SourceType.USER_NOTE,
+        source_origin="local:cli",
+        capture_channel=CaptureChannel.CLI,
+        actor_id="user:cli",
+        trust_tier=TrustTier.USER_VERBATIM,
+        extraction_policy=ExtractionPolicy.OWN_SEGMENTS,
     )
-    assert user_claim.scope == ClaimScope.BOX_LOCAL
+    seg = SourceSegment(
+        source_id=src.source_id,
+        seg_index=0,
+        char_start=120,
+        char_end=180,
+        speaker=SegmentSpeaker.USER,
+        origin_kind=SegmentOriginKind.OWN,
+        voice=AuthorVoice.USER,
+    )
+    claim = Claim(
+        claim_text="Je préfère SQLite en mode WAL.",
+        claim_type=ClaimType.PREFERENCE,
+        user_stance=UserStance.PREFERENCE,
+        voice=AuthorVoice.USER,
+        proposed_by="user:cli",
+        author_ref="user:cli",
+        review_state=ReviewState.SELF_AUTHORED,
+    )
+    ev = ClaimEvidence(
+        claim_id=claim.claim_id,
+        source_id=src.source_id,
+        segment_id=seg.segment_id,
+        quote="SQLite en mode WAL",
+        char_start=131,
+        char_end=149,
+    )
+    assert claim.scope == ClaimScope.BOX_LOCAL
+    assert claim.valid_from is None
+    assert ev.is_primary is True
 
-    # Un claim 'augmented' ne peut jamais être 'user_verbatim'
-    with pytest.raises(ValidationError, match="user_verbatim"):
+    # CHECK constraints reproduits dans Pydantic
+    with pytest.raises(ValidationError, match="rejection_kind"):
         Claim(
-            claim_text="Postgres est requis",
+            claim_text="Test",
             claim_type=ClaimType.FACT,
             voice=AuthorVoice.AUGMENTED,
-            author_id="agent:arch",
-            source_id="src-2",
-            evidence_quote="Postgres est requis",
-            evidence_char_start=0,
-            evidence_char_end=19,
-            review_status=ReviewStatus.USER_VERBATIM,
+            proposed_by="sleep_worker",
+            author_ref="book:1",
+            review_state=ReviewState.UNREVIEWED,
+            rejection_kind=RejectionKind.GARBAGE,
         )
 
-    # Un claim 'user' ne peut pas être 'unvalidated'
-    with pytest.raises(ValidationError, match="user_verbatim"):
+    with pytest.raises(ValidationError, match="refutation_rationale"):
         Claim(
-            claim_text="Ma note",
+            claim_text="Test",
+            claim_type=ClaimType.FACT,
+            voice=AuthorVoice.AUGMENTED,
+            proposed_by="sleep_worker",
+            author_ref="book:1",
+            review_state=ReviewState.REJECTED,
+            rejection_kind=RejectionKind.REFUTED,
+        )
+
+    with pytest.raises(ValidationError, match="attribution"):
+        Claim(
+            claim_text="Le taux va monter",
             claim_type=ClaimType.POSITION,
-            voice=AuthorVoice.USER,
-            author_id="user",
-            source_id="src-1",
-            evidence_quote="Ma note",
-            evidence_char_start=0,
-            evidence_char_end=7,
-            review_status=ReviewStatus.UNVALIDATED,
+            epistemic_mode=EpistemicMode.REPORTED,
+            voice=AuthorVoice.AUGMENTED,
+            proposed_by="sleep_worker",
+            author_ref="press:1",
+            review_state=ReviewState.UNREVIEWED,
         )
 
-    # Bornes de citation invalides
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="user_stance"):
         Claim(
-            claim_text="Ma note",
-            claim_type=ClaimType.POSITION,
-            voice=AuthorVoice.USER,
-            author_id="user",
-            source_id="src-1",
-            evidence_quote="Ma note",
-            evidence_char_start=10,
-            evidence_char_end=10,
-            review_status=ReviewStatus.USER_VERBATIM,
+            claim_text="Test",
+            claim_type=ClaimType.FACT,
+            user_stance=UserStance.BELIEF,
+            voice=AuthorVoice.AUGMENTED,
+            proposed_by="sleep_worker",
+            author_ref="book:1",
+            review_state=ReviewState.UNREVIEWED,
         )
 
 
-def test_claim_temporal_bounds():
-    now = datetime.now().astimezone()
-    assert now.tzinfo is not None
-    with pytest.raises(ValidationError):
-        Claim(
-            claim_text="Décision passée",
-            claim_type=ClaimType.DECISION,
-            voice=AuthorVoice.USER,
-            author_id="user",
-            source_id="src-1",
-            evidence_quote="Décision passée",
-            evidence_char_start=0,
-            evidence_char_end=15,
-            review_status=ReviewStatus.USER_VERBATIM,
-            valid_from=now,
-            valid_to=now - timedelta(days=1),
+def test_state_machine_guards_and_anti_self_citation():
+    assert_actor_may_resolve(ActorKind.HUMAN_CHANNEL, True, "CLAIM_VALIDATED")
+
+    with pytest.raises(OntologyViolationError):
+        assert_actor_may_resolve(ActorKind.MCP_CLIENT, False, "CLAIM_VALIDATED")
+    with pytest.raises(OntologyViolationError):
+        assert_actor_may_resolve(ActorKind.HUMAN_CHANNEL, False, "CLAIM_VALIDATED")
+
+    # Anti-auto-citation : source agent_submitted -> exploratory obligatoire
+    with pytest.raises(OntologyViolationError, match="exploratory"):
+        validate_claim_proposal(
+            actor_kind=ActorKind.MCP_CLIENT,
+            segment_voice=AuthorVoice.AUGMENTED,
+            claim_voice=AuthorVoice.AUGMENTED,
+            review_state=ReviewState.UNREVIEWED,
+            epistemic_class=EpistemicClass.STANDARD,
+            trust_tier=TrustTier.AGENT_SUBMITTED,
         )
 
+    validate_claim_proposal(
+        actor_kind=ActorKind.MCP_CLIENT,
+        segment_voice=AuthorVoice.AUGMENTED,
+        claim_voice=AuthorVoice.AUGMENTED,
+        review_state=ReviewState.UNREVIEWED,
+        epistemic_class=EpistemicClass.EXPLORATORY,
+        trust_tier=TrustTier.AGENT_SUBMITTED,
+    )
 
-def test_actor_guards_prevent_agent_usurpation_or_validation():
-    validate_actor_claim_proposal("user", AuthorVoice.USER, ReviewStatus.USER_VERBATIM)
-    validate_actor_claim_proposal("agent:finance", AuthorVoice.AUGMENTED, ReviewStatus.UNVALIDATED)
-
+    # Transitions revue + réouverture AGM
+    validate_review_transition(ReviewState.UNREVIEWED, ReviewState.VALIDATED)
+    validate_review_transition(
+        ReviewState.UNREVIEWED,
+        ReviewState.REJECTED,
+        rejection_kind=RejectionKind.REFUTED,
+        refutation_rationale="Contredit par benchmark reproductible.",
+    )
     with pytest.raises(OntologyViolationError):
-        validate_actor_claim_proposal("mcp:claude_code", AuthorVoice.USER, ReviewStatus.USER_VERBATIM)
+        validate_review_transition(
+            ReviewState.UNREVIEWED,
+            ReviewState.REJECTED,
+            rejection_kind=RejectionKind.REFUTED,
+            refutation_rationale="   ",
+        )
 
+    validate_claim_reopen(
+        ReviewState.REJECTED,
+        RejectionKind.REFUTED,
+        AuthorVoice.AUGMENTED,
+        ReviewState.UNREVIEWED,
+    )
     with pytest.raises(OntologyViolationError):
-        validate_actor_claim_proposal("sleep_worker", AuthorVoice.AUGMENTED, ReviewStatus.VALIDATED)
+        validate_claim_reopen(
+            ReviewState.REJECTED,
+            RejectionKind.GARBAGE,
+            AuthorVoice.AUGMENTED,
+            ReviewState.UNREVIEWED,
+        )
 
-    assert_human_actor("user", "CLAIM_VALIDATED")
+    # Tensions & Boxes
+    validate_tension_transition(TensionStatus.OPEN, TensionStatus.DEFERRED_INVESTIGATE)
+    validate_tension_transition(TensionStatus.DEFERRED_INVESTIGATE, TensionStatus.RESOLVED_COEXIST)
+    validate_box_transition(BoxStatus.PROPOSED, BoxStatus.ACTIVE)
+    validate_box_transition(BoxStatus.ACTIVE, BoxStatus.PURGED)
     with pytest.raises(OntologyViolationError):
-        assert_human_actor("agent:finance", "CLAIM_VALIDATED")
+        validate_box_transition(BoxStatus.PURGED, BoxStatus.ACTIVE)
 
 
-def test_relation_and_tension_rules():
+def test_relation_box_concept_and_usage_models():
+    snooze = datetime.now(UTC) + timedelta(days=7)
     rel = Relation(
         from_claim_id="c1",
         to_claim_id="c2",
         relation_type=RelationType.CONTRADICTS,
-        rationale="Contradiction avec la décision utilisateur.",
+        rationale="Conflit temporel",
+        detected_by="sleep_worker",
         is_tension=True,
-        tension_status=TensionStatus.OPEN,
+        tension_kind=TensionKind.TEMPORAL_DIFFERENCE,
+        tension_status=TensionStatus.DEFERRED_INVESTIGATE,
+        snoozed_until=snooze,
     )
-    assert rel.is_tension is True
-
-    with pytest.raises(ValidationError):
-        Relation(
-            from_claim_id="c1",
-            to_claim_id="c1",
-            relation_type=RelationType.SUPPORTS,
-            rationale="Boucle interdite",
-        )
+    assert rel.snoozed_until == snooze
 
     with pytest.raises(ValidationError):
         Relation(
             from_claim_id="c1",
             to_claim_id="c2",
             relation_type=RelationType.CONTRADICTS,
-            rationale="Statut manquant",
+            rationale="snooze invalide",
+            detected_by="sleep_worker",
             is_tension=True,
+            tension_status=TensionStatus.OPEN,
+            snoozed_until=snooze,
         )
 
+    box = Box(
+        slug="health-personal",
+        display_name="Santé",
+        is_sensitive=True,
+        volatility_tier=VolatilityTier.FAST_MOVING,
+    )
+    assert box.is_sensitive is True
 
-def test_status_transitions():
-    validate_review_transition(ReviewStatus.UNVALIDATED, ReviewStatus.VALIDATED)
-    validate_review_transition(ReviewStatus.UNVALIDATED, ReviewStatus.EXPIRED_UNREVIEWED)
-    validate_review_transition(ReviewStatus.EXPIRED_UNREVIEWED, ReviewStatus.VALIDATED)
-
-    with pytest.raises(OntologyViolationError):
-        validate_review_transition(ReviewStatus.REJECTED, ReviewStatus.VALIDATED)
-
-    validate_box_transition(BoxStatus.PROPOSED, BoxStatus.ACTIVE)
-    validate_box_transition(BoxStatus.ACTIVE, BoxStatus.ARCHIVED)
-    with pytest.raises(OntologyViolationError):
-        validate_box_transition(BoxStatus.DELETED, BoxStatus.ACTIVE)
-
-    validate_tension_transition(TensionStatus.OPEN, TensionStatus.RESOLVED_KEEP_USER)
-    with pytest.raises(OntologyViolationError):
-        validate_tension_transition(
-            TensionStatus.RESOLVED_KEEP_USER,
-            TensionStatus.RESOLVED_ADOPT_NEW,
-        )
-
-
-def test_box_concept_learning_usage_and_event_models():
-    box = Box(slug="work-1glink", display_name="1GLink", status=BoxStatus.ACTIVE)
-    assert box.slug == "work-1glink"
-
-    with pytest.raises(ValidationError):
-        Box(slug="Work_1GLink!", display_name="Invalid")
-
-    concept = Concept(canonical_name="Event Sourcing", aliases=["ES"], status=ConceptStatus.PROPOSED)
-    state = LearningState(concept_id=concept.concept_id, mastery_level=MasteryLevel.UNDERSTOOD)
+    c1 = Concept(canonical_name="Subjective Logic", status=ConceptStatus.VALIDATED)
+    c2 = Concept(canonical_name="Dempster-Shafer")
+    crel = ConceptRelation(
+        from_concept_id=c1.concept_id,
+        to_concept_id=c2.concept_id,
+        relation_type="generalizes",
+    )
     usage = LLMUsage(
         pipeline_name="sleep_extract",
+        source_id="s1",
         model_id="deepseek/deepseek-chat",
-        tokens_in=1000,
-        tokens_out=250,
-        cost_usd=0.0012,
+        tokens_in=500,
+        tokens_out=120,
+        cost_usd=0.0005,
     )
-    event = MemoryEvent(
-        event_type=EventType.BOX_CREATED,
-        actor_id="user",
-        payload={"box_id": box.box_id, "slug": box.slug},
-    )
-
-    assert state.ease_factor == 2.5
-    assert usage.tokens_cached == 0
-    assert event.event_type == EventType.BOX_CREATED
+    assert crel.status == ConceptStatus.PROPOSED
+    assert usage.sensitivity_route.value == "normal"

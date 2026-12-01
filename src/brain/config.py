@@ -1,9 +1,33 @@
-"""Configuration centralisée du Second Brain Core via Pydantic Settings."""
+"""Configuration centralisée du Second Brain Core (v1.2)."""
 
 from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Priors initiaux de fiabilité par type de source (§5.5.A & §12 H3)
+DEFAULT_SOURCE_TYPE_PRIORS: dict[str, float] = {
+    "user_note": 0.95,
+    "voice_transcript": 0.90,
+    "peer_reviewed": 0.80,
+    "textbook": 0.80,
+    "official_doc": 0.65,
+    "preprint": 0.65,
+    "code_session": 0.70,
+    "code_map": 0.65,
+    "press": 0.50,
+    "agent_report": 0.40,
+    "blog": 0.30,
+    "web_clip": 0.30,
+}
+
+# Paliers discrets de volatilité temporelle en jours (§5.5.B) — None = sans péremption
+VOLATILITY_HORIZON_DAYS: dict[str, int | None] = {
+    "ephemeral": 30,
+    "fast_moving": 270,
+    "slow_moving": 1460,
+    "timeless": None,
+}
 
 
 class BrainSettings(BaseSettings):
@@ -18,11 +42,15 @@ class BrainSettings(BaseSettings):
 
     data_dir: Path = Field(
         default=Path("data"),
-        description="Répertoire de stockage de la base SQLite locale.",
+        description="Répertoire de stockage des bases SQLite locales.",
     )
     vault_dir: Path = Field(
         default=Path("vault"),
-        description="Répertoire racine du Vault Obsidian (dépôt Git séparé).",
+        description="Répertoire racine du Vault Obsidian principal (dépôt Git séparé).",
+    )
+    vault_sensitive_dir: Path = Field(
+        default=Path("vault-sensitive"),
+        description="Répertoire isolé hors Git pour les Boxes sensibles (Option 4A).",
     )
     db_path: Path = Field(
         default=Path("data/brain.db"),
@@ -42,6 +70,15 @@ class BrainSettings(BaseSettings):
         ge=1,
         le=50,
         description="Plafond quotidien d'items remontés dans le digest.",
+    )
+    exposure_escalation_threshold: int = Field(
+        default=5,
+        ge=1,
+        description="Seuil d'expositions sans décision déclenchant `DIGEST_ESCALATED`.",
+    )
+    source_type_priors: dict[str, float] = Field(
+        default_factory=lambda: dict(DEFAULT_SOURCE_TYPE_PRIORS),
+        description="Table de priors de fiabilité par type de source (§5.5.A).",
     )
 
     @property
@@ -71,6 +108,10 @@ class BrainSettings(BaseSettings):
     @property
     def archive_dir(self) -> Path:
         return self.vault_dir / "archive"
+
+    @property
+    def sensitive_db_dir(self) -> Path:
+        return self.data_dir / "sensitive_boxes"
 
     @property
     def sqlalchemy_url(self) -> str:
