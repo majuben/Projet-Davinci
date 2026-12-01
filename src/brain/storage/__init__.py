@@ -29,6 +29,12 @@ from brain.storage.database import (
     create_db_engine,
 )
 from brain.storage.event_store import EventStore, EventStoreError
+from brain.storage.segmenter import (
+    TextChunkSpan,
+    chunk_l0_segments,
+    find_frontmatter_end,
+    segment_l0_markdown,
+)
 from brain.storage.vault_fs import (
     CapturedNote,
     FrozenSource,
@@ -36,10 +42,8 @@ from brain.storage.vault_fs import (
     VaultImmutabilityError,
     VaultIntegrityError,
     VaultManager,
-    find_frontmatter_end,
     normalize_l0_text,
     read_utf8_exact,
-    segment_l0_markdown,
     sha256_bytes,
     sha256_file,
 )
@@ -74,10 +78,12 @@ __all__ = [
     "SourcePipelineRow",
     "SourceRow",
     "SourceSegmentRow",
+    "TextChunkSpan",
     "VaultError",
     "VaultImmutabilityError",
     "VaultIntegrityError",
     "VaultManager",
+    "chunk_l0_segments",
     "create_db_engine",
     "find_frontmatter_end",
     "normalize_l0_text",

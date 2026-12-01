@@ -30,6 +30,7 @@ from brain.domain.ontology import (
     DomainSensitivity,
     EpistemicClass,
     EpistemicMode,
+    EventType,
     ExtractionPolicy,
     OntologyViolationError,
     RejectionKind,
@@ -40,14 +41,24 @@ from brain.domain.ontology import (
     UserStance,
     VolatilityTier,
     derive_trust_tier,
+    format_utc_iso,
+    generate_uuidv7,
     utc_now,
 )
-from brain.storage.database import ActorRow, BoxRow, DatabaseManager, RelationRow, SourceRow
+from brain.security.secrets_scanner import scan_and_handle_secrets
+from brain.storage.database import (
+    ActorRow,
+    BoxRow,
+    DatabaseManager,
+    RelationRow,
+    SourcePipelineRow,
+    SourceRow,
+)
 from brain.storage.event_store import EventStore, EventStoreError
+from brain.storage.segmenter import segment_l0_markdown
 from brain.storage.vault_fs import (
     FrozenSource,
     VaultManager,
-    segment_l0_markdown,
 )
 
 
@@ -201,9 +212,11 @@ class BrainService:
         sensitivity_level: DomainSensitivity = DomainSensitivity.NORMAL,
         extraction_policy: ExtractionPolicy = ExtractionPolicy.OWN_SEGMENTS,
         contains_external_paste: bool = False,
+        attachment_path: str | None = None,
+        source_id: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> tuple[Source, list[SourceSegment], FrozenSource]:
-        """Capture brute normalisée NFC/LF -> figeage L0 -> segmentation après `---\\n` -> `SOURCE_INGESTED`."""
+        """Scanner de secrets -> normalisation NFC/LF -> figeage L0 -> segmentation -> `SOURCE_INGESTED`."""
         actor_row = self.store._get_actor(actor_id)
         target_store, box_row = self._get_store_for_box(box_id)
 
@@ -213,17 +226,26 @@ class BrainService:
         )
         box_slug = box_row.slug if box_row else None
 
+        # Politique §6.A : rejet sur CLI/import/MCP ; rédaction tracée `[REDACTED_SECRET]` sur hook auto
+        redact_mode = (
+            ActorKind(actor_row.actor_kind) == ActorKind.TRUSTED_HOOK
+            and capture_channel == CaptureChannel.CLAUDE_CODE_HOOK
+        )
+        scan_result = scan_and_handle_secrets(content, redact=redact_mode)
+
         if is_sensitive_box:
             self._sync_actor_to_silo(target_store, actor_id)
 
+        sid = source_id or generate_uuidv7()
         captured = self.vault.capture_to_inbox(
-            content,
+            scan_result.cleaned_text,
             source_type,
             actor_id=actor_id,
             sensitivity_level=effective_sensitivity,
             box_slug=box_slug,
             contains_external_paste=contains_external_paste,
             metadata=metadata,
+            source_id=sid,
         )
         frozen = self.vault.freeze_to_l0(
             captured.inbox_path,
@@ -244,6 +266,7 @@ class BrainService:
         source = Source(
             source_id=frozen.source_id,
             file_path=frozen.relative_path,
+            attachment_path=attachment_path,
             sha256_hash=frozen.sha256_hash,
             source_type=source_type,
             source_origin=source_origin or actor_id,
@@ -256,6 +279,35 @@ class BrainService:
             captured_at=frozen.captured_at,
         )
         target_store.ingest_source(source, segments, actor_id=actor_id)
+
+        if scan_result.redacted:
+            target_store.append_event(
+                MemoryEvent(
+                    event_type=EventType.SECRET_REDACTED,
+                    actor_id=actor_id,
+                    payload={
+                        "source_id": source.source_id,
+                        "rules": sorted({f.rule_name for f in scan_result.findings}),
+                        "count": len(scan_result.findings),
+                    },
+                    created_at=self.clock(),
+                )
+            )
+
+        now_iso = format_utc_iso(self.clock())
+        with target_store.db.session() as session:
+            for stage in ("frozen", "segmented"):
+                session.add(
+                    SourcePipelineRow(
+                        source_id=source.source_id,
+                        stage=stage,
+                        status="done",
+                        attempts=1,
+                        last_error=None,
+                        updated_at=now_iso,
+                    )
+                )
+
         return source, segments, frozen
 
     # ------------------------------------------------------------------

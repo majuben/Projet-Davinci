@@ -1,7 +1,6 @@
 """Gestionnaire du Vault Obsidian v1.2.1 (Unicode NFC + LF, frontmatter L0 immuable, silos sensibles)."""
 
 import hashlib
-import re
 import shutil
 import subprocess
 import unicodedata
@@ -15,21 +14,15 @@ import yaml
 from brain.config import BrainSettings
 from brain.domain.models import SourceSegment
 from brain.domain.ontology import (
-    AuthorVoice,
     ClockFn,
     DomainSensitivity,
-    SegmentOriginKind,
-    SegmentSpeaker,
     SourceType,
-    derive_segment_voice,
     format_utc_iso,
     generate_uuidv7,
     utc_now,
 )
 from brain.storage.event_store import EventStore
-
-_FENCED_QUOTE_RE = re.compile(r"^```quote\s*$")
-_FENCED_END_RE = re.compile(r"^```\s*$")
+from brain.storage.segmenter import find_frontmatter_end
 
 
 class VaultError(RuntimeError):
@@ -92,21 +85,6 @@ def sha256_file(path: Path) -> str:
     return sha256_bytes(path.read_bytes())
 
 
-def find_frontmatter_end(full_text: str) -> tuple[dict[str, Any], int]:
-    """Parse le frontmatter YAML et retourne `(metadata, offset_debut_corps)` après `---\\n`."""
-    if not full_text.startswith("---\n"):
-        return {}, 0
-    end_marker = full_text.find("\n---\n", 4)
-    if end_marker == -1:
-        return {}, 0
-    yaml_block = full_text[4:end_marker]
-    meta = yaml.safe_load(yaml_block) or {}
-    if not isinstance(meta, dict):
-        raise VaultError("Frontmatter YAML invalide (doit être un mapping).")
-    body_start = end_marker + len("\n---\n")
-    return meta, body_start
-
-
 def _render_markdown_with_frontmatter(frontmatter: dict[str, Any], body: str) -> str:
     """Sérialise un frontmatter YAML + corps en texte strictement normalisé NFC + LF."""
     yaml_text = yaml.safe_dump(
@@ -117,136 +95,6 @@ def _render_markdown_with_frontmatter(frontmatter: dict[str, Any], body: str) ->
     ).strip()
     normalized_body = normalize_l0_text(body)
     return normalize_l0_text(f"---\n{yaml_text}\n---\n\n{normalized_body}")
-
-
-def segment_l0_markdown(
-    full_text: str,
-    *,
-    source_id: str,
-    source_type: SourceType,
-    actor_may_write_user_voice: bool,
-    parser_version: str = "v1",
-) -> list[SourceSegment]:
-    """Segmentation déterministe sur le fichier L0 complet, démarrant strictement après `---\\n` (§2.2, §10.1)."""
-    meta, body_start = find_frontmatter_end(full_text)
-    if body_start >= len(full_text):
-        return []
-
-    # Cas 1 : fichier marqué `contains_external_paste: true` -> tout le corps est `quoted` (`augmented`)
-    if meta.get("contains_external_paste") is True:
-        start = body_start
-        while start < len(full_text) and full_text[start] == "\n":
-            start += 1
-        if start >= len(full_text):
-            return []
-        return [
-            SourceSegment(
-                source_id=source_id,
-                seg_index=0,
-                char_start=start,
-                char_end=len(full_text),
-                speaker=SegmentSpeaker.EXTERNAL_AUTHOR,
-                origin_kind=SegmentOriginKind.QUOTED,
-                voice=AuthorVoice.AUGMENTED,
-                parser_version=parser_version,
-            )
-        ]
-
-    # Cas 2 : source externe non personnelle -> `external_text` (`augmented`)
-    if source_type not in (SourceType.USER_NOTE, SourceType.VOICE_TRANSCRIPT):
-        start = body_start
-        while start < len(full_text) and full_text[start] == "\n":
-            start += 1
-        if start >= len(full_text):
-            return []
-        return [
-            SourceSegment(
-                source_id=source_id,
-                seg_index=0,
-                char_start=start,
-                char_end=len(full_text),
-                speaker=SegmentSpeaker.EXTERNAL_AUTHOR,
-                origin_kind=SegmentOriginKind.EXTERNAL_TEXT,
-                voice=AuthorVoice.AUGMENTED,
-                parser_version=parser_version,
-            )
-        ]
-
-    # Cas 3 : `user_note` / `voice_transcript` — découpage déterministe `own` vs `> ` / ```quote
-    segments: list[SourceSegment] = []
-    pos = body_start
-    in_fenced_quote = False
-    cur_kind: SegmentOriginKind | None = None
-    cur_start: int | None = None
-    cur_end: int = pos
-
-    def _flush() -> None:
-        nonlocal cur_kind, cur_start, cur_end
-        if cur_kind is None or cur_start is None or cur_end <= cur_start:
-            cur_kind = None
-            cur_start = None
-            return
-        voice = derive_segment_voice(cur_kind, actor_may_write_user_voice)
-        speaker = (
-            SegmentSpeaker.USER
-            if cur_kind == SegmentOriginKind.OWN
-            else SegmentSpeaker.EXTERNAL_AUTHOR
-        )
-        segments.append(
-            SourceSegment(
-                source_id=source_id,
-                seg_index=len(segments),
-                char_start=cur_start,
-                char_end=cur_end,
-                speaker=speaker,
-                origin_kind=cur_kind,
-                voice=voice,
-                parser_version=parser_version,
-            )
-        )
-        cur_kind = None
-        cur_start = None
-
-    for line in full_text[body_start:].splitlines(keepends=True):
-        line_start = pos
-        line_end = pos + len(line)
-        pos = line_end
-        stripped = line.rstrip("\n")
-
-        if in_fenced_quote:
-            if cur_kind != SegmentOriginKind.QUOTED:
-                _flush()
-                cur_kind = SegmentOriginKind.QUOTED
-                cur_start = line_start
-            cur_end = line_end
-            if _FENCED_END_RE.match(stripped):
-                in_fenced_quote = False
-                _flush()
-            continue
-
-        if _FENCED_QUOTE_RE.match(stripped):
-            _flush()
-            in_fenced_quote = True
-            cur_kind = SegmentOriginKind.QUOTED
-            cur_start = line_start
-            cur_end = line_end
-            continue
-
-        if not stripped.strip():
-            _flush()
-            continue
-
-        line_kind = (
-            SegmentOriginKind.QUOTED if stripped.lstrip().startswith(">") else SegmentOriginKind.OWN
-        )
-        if cur_kind != line_kind:
-            _flush()
-            cur_kind = line_kind
-            cur_start = line_start
-        cur_end = line_end
-
-    _flush()
-    return segments
 
 
 class VaultManager:
@@ -478,17 +326,29 @@ class VaultManager:
     # Binaires originaux (`vault/attachments/`) & Vérification L0
     # ------------------------------------------------------------------
 
-    def store_attachment(self, source_file: Path, *, source_id: str) -> tuple[str, str]:
-        """Copie un binaire original (PDF/EPUB) dans `vault/attachments/` et retourne `(rel_path, sha256)`."""
+    def store_attachment(
+        self,
+        source_file: Path,
+        *,
+        source_id: str,
+        sensitive_box_slug: str | None = None,
+    ) -> tuple[str, str]:
+        """Copie un binaire original dans `vault/attachments/` (ou `vault-sensitive/<slug>/attachments/`)."""
         if not source_file.is_file():
             raise VaultError(f"Pièce jointe introuvable : {source_file}")
-        self.ensure_vault_structure(init_git=False)
-        dest_name = f"{source_id}_{source_file.name}"
-        dest = (self.vault_dir / "attachments" / dest_name).resolve()
+
+        if sensitive_box_slug:
+            att_root = (self.vault_sensitive_dir / sensitive_box_slug / "attachments").resolve()
+            att_root.mkdir(parents=True, exist_ok=True)
+        else:
+            self.ensure_vault_structure(init_git=False)
+            att_root = (self.vault_dir / "attachments").resolve()
+
+        dest = (att_root / f"{source_id}_{source_file.name}").resolve()
         if dest.exists():
             raise VaultImmutabilityError(f"Pièce jointe déjà existante : {dest}")
         shutil.copy2(source_file, dest)
-        return dest.relative_to(self.vault_dir / "attachments").as_posix(), sha256_file(dest)
+        return dest.relative_to(att_root).as_posix(), sha256_file(dest)
 
     def resolve_l0_path(
         self, relative_path: str, *, sensitive_box_slug: str | None = None

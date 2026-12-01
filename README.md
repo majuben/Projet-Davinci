@@ -36,7 +36,7 @@ Livraison en **Phase 1A (Core-MVP, Jalons 1 à 3)** $\rightarrow$ **Bascule vers
 | Phase / Jalon | Périmètre | Statut |
 | :--- | :--- | :--- |
 | **Phase 1A — Jalon 1** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden & Propriété | ✅ **Terminé (`27/27` tests)** |
-| **Phase 1A — Jalon 2** | Tranche verticale allégée (Capture $\rightarrow$ Sleep sans NLI $\rightarrow$ Recherche hybride 3 canaux + CLI + ~50 questions) | ⏳ Prochaine étape |
+| **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride, Sleep minimal, 3 canaux + CLI) | 🔄 **En cours** (Étape 2.1 ✅, `31/31` tests) |
 | **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code, `brain backup` | ⏳ À venir |
 | **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 |
 | **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle`, Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Piloté par l'usage |
@@ -90,7 +90,9 @@ Copier `.env.example` vers `.env` pour personnaliser les chemins (`data/`, `vaul
 │   ├── config.py                      # Priors sources, paliers volatilité, chemins & silos
 │   ├── core/service.py                # BrainService : couche métier pure
 │   ├── domain/                        # ontology.py, state_machine.py, models.py
-│   └── storage/                       # database.py (23 tables + silos), event_store.py, vault_fs.py
+│   ├── security/                      # auth.py (clés API), secrets_scanner.py
+│   ├── pipelines/                     # ingestion.py (brain import MD/TXT/PDF)
+│   └── storage/                       # database.py, event_store.py, vault_fs.py, segmenter.py
 └── tests/
     ├── fixtures/golden_events_v1.jsonl
     ├── test_config.py

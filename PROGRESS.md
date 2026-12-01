@@ -9,7 +9,7 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
 | Phase / Jalon | Périmètre | Statut | Suite `pytest` |
 | :--- | :--- | :--- | :--- |
 | **Phase 1A — Jalon 1 (v1.2.1)** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden & Propriété | ✅ **Validé (100 %)** | 27 / 27 passés |
-| **Phase 1A — Jalon 2** | Tranche verticale allégée (Capture $\rightarrow$ Sleep minimal sans NLI $\rightarrow$ Recherche `claims` & `passages`, 3 canaux, CLI, ~50 questions) | ⏳ Prêt à démarrer | — |
+| **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride, Sleep sans NLI, 3 canaux, CLI, ~50 questions) | 🔄 **En cours** (2.1 ✅, reste 2.2–2.4) | 31 / 31 passés |
 | **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | ⏳ À venir | — |
 | **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 | — |
 | **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle` ($K \le 3$), Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Guidé par l'usage réel | — |
@@ -41,8 +41,17 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
 
 ---
 
-## ⏳ Prochains Jalons (v1.2.1 §10.2+)
+## 🔄 Jalon 2 — Tranche verticale allégée (v1.2.1 §10.2)
 
-* **Jalon 2 — Tranche verticale allégée** : `auth.py`, `secrets_scanner.py`, `segmenter.py`, `embedder.py`, `hybrid_search.py` (`FTS5` + `sqlite-vec` sur `claims` et `passages`), `llm_gateway.py` (routage amont via `sensitivity_level`), `verifiers.py` (citation déterministe uniquement), `ingestion.py` (`brain import`), `sleep.py` (étapes 1 à 5), `working_memory.py` (3 canaux + `<memory_data_<nonce>>`), CLI (`capture|import|sleep|ask`), jeu initial de ~50 questions réelles.
-* **Jalon 3 — MCP, NLI inter-familles, `fetch_source`, Hook Claude Code & Backup** *(débloque la Bascule Partie 2)*.
-* **Phase 1B (Jalons 4 à 7)** : Tensions plafonnées, Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3 Obsidian, Concepts/FSRS, Calibration 17 axes.
+### Étapes réalisées
+* **Étape 2.1 — Sécurité, Segmentation complète & `import_local`** ✅ :
+  * [src/brain/security/auth.py](src/brain/security/auth.py) : génération/hash SHA-256 des clés API (`issue_client_key`, `revoke_client_key`, `authenticate_api_key`).
+  * [src/brain/security/secrets_scanner.py](src/brain/security/secrets_scanner.py) : détection de secrets avant L0 — rejet strict (`CLI` / `import` / `MCP`) vs rédaction `[REDACTED_SECRET]` + événement `SECRET_REDACTED` (hook Claude Code).
+  * [src/brain/storage/segmenter.py](src/brain/storage/segmenter.py) : segmentation déterministe après `---\n` (`own`, `quoted`, `external_text`, `assistant_text`, `tool_output` pour `code_session`) + `chunk_l0_segments` pour la voie `passages`.
+  * [src/brain/pipelines/ingestion.py](src/brain/pipelines/ingestion.py) : `import_local` (`.md`, `.txt`, `.pdf` via `pypdf`), archivage des binaires dans `vault/attachments/` (ou `vault-sensitive/<slug>/attachments/`), `extraction_policy = 'passages_only'` par défaut pour les livres/PDF.
+  * Tests [tests/test_security_and_ingestion.py](tests/test_security_and_ingestion.py) : **31/31 tests passés**.
+
+### Prochaines étapes du Jalon 2
+* **Étape 2.2** : `retrieval/embedder.py` (versionné via `embedding_models` + `claim_embeddings`), tables virtuelles `FTS5` + `sqlite-vec` (`claims_fts`, `claims_vec`, `chunks_fts`, `chunks_vec`) & `retrieval/hybrid_search.py` (RRF `claims` + `passages`).
+* **Étape 2.3** : `pipelines/llm_gateway.py` (LiteLLM + routage amont par `sensitivity_level`), `pipelines/verifiers.py` (citation déterministe uniquement), `pipelines/sleep.py` (étapes 1–5).
+* **Étape 2.4** : `retrieval/working_memory.py` (3 canaux + `<memory_data_<nonce>>`), `interfaces/cli.py`, jeu initial de ~50 questions (`evals/datasets/`).
