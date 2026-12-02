@@ -10,7 +10,7 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
 | :--- | :--- | :--- | :--- |
 | **Phase 1A — Jalon 1 (v1.2.1)** | Socle Domaine, Machine à états, 23 tables SQLite, Event Store, Silos sensibles, Vault L0, `BrainService`, Golden & Propriété | ✅ **Validé (100 %)** | 27 / 27 passés |
 | **Phase 1A — Jalon 2** | Tranche verticale allégée (Sécurité, Segmentation, `import_local`, Indexation hybride, Sleep sans NLI, 3 canaux, CLI, ~50 questions) | ✅ **Validé (100 %)** | 39 / 39 passés |
-| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | 🔄 En cours (Étapes 3.1–3.2 ✅) | 46 / 46 passés |
+| **Phase 1A — Jalon 3** | MCP minimal, NLI inter-familles, `fetch_source` (SSRF), Canal humain (`api.py`), Hook Claude Code (`content[]`), `brain backup` | 🔄 En cours (Étapes 3.1–3.3 ✅) | 48 / 48 passés |
 | **Bascule Partie 2** | Super-Agent orchestrateur & premiers sous-agents branchés sur MCP | ⏳ Après Jalon 3 | — |
 | **Phase 1B — Jalons 4 à 7** | Tensions `TensionBundle` ($K \le 3$), Subjective Logic $(b,d,u)$, AGM avancé, Rendu L3, FSRS, B+, Calibration 17 axes | ⏳ Guidé par l'usage réel | — |
 
@@ -85,7 +85,11 @@ Ce document suit l'avancement réel de l'implémentation par rapport à la spéc
   * [src/brain/core/service.py](src/brain/core/service.py) : normalisation `repo_path`, `resolve_box_by_binding()` (avec remontée de dossier parent) & `list_box_bindings()` (routage automatique vers silos sensibles inclus).
   * [src/brain/storage/backup.py](src/brain/storage/backup.py) & [src/brain/interfaces/cli.py](src/brain/interfaces/cli.py) : `create_backup()` / `restore_backup()` via SQLite `.backup()` ou `VACUUM INTO` (`brain.db` + `box_*.sqlite` + Vault + `manifest.json` SHA-256 + `PRAGMA integrity_check`) et commandes CLI `brain bind-box | hook-claude | backup | restore`.
   * Tests [tests/test_hook_and_backup.py](tests/test_hook_and_backup.py) : **46/46 tests passés**.
+* **Étape 3.3 — Serveur `FastMCP`, `report_usage` anti-inflation & Canal humain (`api.py`)** ✅ :
+  * [src/brain/storage/event_store.py](src/brain/storage/event_store.py) & [src/brain/core/service.py](src/brain/core/service.py) : projection complète de `DIGEST_ITEM_CREATED` / `DIGEST_ITEM_DECIDED` / `DIGEST_ITEM_EXPIRED`, `get_profile()` (avec sous-profils sur demande explicite), `get_concept_neighborhood()` (NetworkX), `capture_raw_by_agent()`, `report_usage()` anti-inflation (`assembly_id`, dédoublonnage, plafond session/assemblage), `flag_for_review()`, `get_daily_digest()`, `propose_box()`, et `resolve_validation()`.
+  * [src/brain/interfaces/mcp_server.py](src/brain/interfaces/mcp_server.py) : serveur `FastMCP` exposant les 11 outils §7.1 (strictement sans validation humaine, schéma `capture_raw` sans `voice`/`trust_tier`).
+  * [src/brain/interfaces/api.py](src/brain/interfaces/api.py) & [src/brain/interfaces/cli.py](src/brain/interfaces/cli.py) : API REST FastAPI du canal humain (`may_resolve=1` requis, clés `MCP_CLIENT` bloquées en `403`, révocation immédiate en `401`) + commandes CLI `brain mcp` et `brain serve-api`.
+  * Tests [tests/test_mcp_and_human_api.py](tests/test_mcp_and_human_api.py) : **48/48 tests passés** (`46` hors boucle asyncio + `2` client MCP/FastAPI).
 
-### Prochaines étapes (Jalon 3)
-* **Étape 3.3** : Serveur `FastMCP` (`mcp_server.py`), `report_usage` anti-inflation (`assembly_id`) & Canal humain (`api.py`).
-* **Étape 3.4** : Tests adversariaux, restauration backup & Évals Jalon 3 (`1, 2, 5, 7, 9, 13, 15, 17`).
+### Prochaine étape (Jalon 3)
+* **Étape 3.4** : Tests adversariaux finaux, restauration backup & Évals Jalon 3 (`1, 2, 5, 7, 9, 13, 15, 17`).

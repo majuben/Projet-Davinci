@@ -1,9 +1,13 @@
 """BrainService (v1.2.1) : couche métier pure orchestrant EventStore, VaultManager et silos sensibles."""
 
-from datetime import datetime
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import networkx as nx
 from sqlalchemy import select
 
 from brain.config import BrainSettings
@@ -13,6 +17,7 @@ from brain.domain.models import (
     BoxBinding,
     Claim,
     ClaimEvidence,
+    DigestItem,
     MemoryEvent,
     Relation,
     Source,
@@ -27,6 +32,7 @@ from brain.domain.ontology import (
     ClaimScope,
     ClaimType,
     ClockFn,
+    DigestItemStatus,
     DomainSensitivity,
     EpistemicClass,
     EpistemicMode,
@@ -45,6 +51,7 @@ from brain.domain.ontology import (
     generate_uuidv7,
     utc_now,
 )
+from brain.domain.state_machine import assert_actor_may_resolve
 from brain.retrieval.embedder import Embedder
 from brain.retrieval.hybrid_search import index_claim
 from brain.retrieval.working_memory import WorkingMemoryResult, assemble_working_memory
@@ -53,7 +60,11 @@ from brain.storage.database import (
     ActorRow,
     BoxBindingRow,
     BoxRow,
+    ClaimConceptRow,
+    ConceptRelationRow,
+    ConceptRow,
     DatabaseManager,
+    DigestItemRow,
     RelationRow,
     SourcePipelineRow,
     SourceRow,
@@ -63,7 +74,19 @@ from brain.storage.segmenter import segment_l0_markdown
 from brain.storage.vault_fs import (
     FrozenSource,
     VaultManager,
+    read_utf8_exact,
 )
+
+_SAFE_DOMAIN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+@dataclass
+class _AssemblyRecord:
+    """Trace vérifiée des claims servis pour contrer l'auto-inflation `report_usage`."""
+
+    box_id: str | None
+    served_claim_ids: set[str]
+    reported_claim_ids: set[str] = field(default_factory=set)
 
 
 class BrainService:
@@ -83,7 +106,8 @@ class BrainService:
         self.store = EventStore(self.db, clock=clock)
         self.vault = VaultManager(settings, clock=clock)
         self._silos: dict[str, tuple[DatabaseManager, EventStore]] = {}
-        self._assemblies: dict[str, set[str]] = {}
+        self._assemblies: dict[str, _AssemblyRecord] = {}
+        self._session_reported_claims: dict[str, int] = {}
 
     def close(self) -> None:
         """Ferme proprement `brain.db` et tous les silos SQLite sensibles ouverts."""
@@ -678,7 +702,10 @@ class BrainService:
             escalation_threshold=self.settings.exposure_escalation_threshold,
             clock=self.clock,
         )
-        self._assemblies[result.assembly_id] = set(result.served_claim_ids)
+        self._assemblies[result.assembly_id] = _AssemblyRecord(
+            box_id=active_box_id,
+            served_claim_ids=set(result.served_claim_ids),
+        )
         return result
 
     def index_claim(
@@ -686,3 +713,364 @@ class BrainService:
     ) -> bool:
         target_store, _ = self._get_store_for_box(box_id)
         return index_claim(target_store.db, claim_id, embedder, clock=self.clock)
+
+    # ------------------------------------------------------------------
+    # Contrat MCP (§7.1) & Canal humain (§7.2)
+    # ------------------------------------------------------------------
+
+    def get_profile(self, domains: list[str] | None = None) -> dict[str, Any]:
+        """Retourne `vault/self/profile.md` (<800 tokens) + sous-profils demandés explicitement."""
+        self_dir = self.vault.vault_dir / "self"
+        identity_path = self_dir / "profile.md"
+        if not identity_path.is_file():
+            identity_path = self_dir / "identity.md"
+        identity_text = ""
+        if identity_path.is_file():
+            identity_text = read_utf8_exact(identity_path)[:3200]
+
+        loaded_domains: dict[str, str | None] = {}
+        for dom in domains or []:
+            slug = dom.strip().lower()
+            if not _SAFE_DOMAIN_RE.match(slug):
+                raise OntologyViolationError(f"Nom de domaine de profil invalide : '{dom}'.")
+            sub_path = self_dir / f"{slug}.md"
+            loaded_domains[slug] = read_utf8_exact(sub_path) if sub_path.is_file() else None
+
+        return {
+            "identity": identity_text,
+            "domains": loaded_domains,
+        }
+
+    def get_concept_neighborhood(
+        self,
+        concept_name_or_id: str,
+        *,
+        depth: int = 2,
+        box_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Traversée NetworkX du graphe de concepts autour d'un nœud (`depth <= 4`, §7.1)."""
+        target_store, _ = self._get_store_for_box(box_id)
+        clamped_depth = max(1, min(depth, 4))
+
+        graph = nx.DiGraph()
+        target_id: str | None = None
+        needle = concept_name_or_id.strip().lower()
+
+        with target_store.db.session() as session:
+            concepts = list(session.execute(select(ConceptRow)).scalars().all())
+            crels = list(session.execute(select(ConceptRelationRow)).scalars().all())
+            claim_links = list(session.execute(select(ClaimConceptRow)).scalars().all())
+
+        claim_counts: dict[str, int] = {}
+        for link in claim_links:
+            claim_counts[link.concept_id] = claim_counts.get(link.concept_id, 0) + 1
+
+        for c in concepts:
+            aliases = json.loads(c.aliases_json or "[]")
+            graph.add_node(
+                c.concept_id,
+                canonical_name=c.canonical_name,
+                aliases=aliases,
+                status=c.status,
+                claim_count=claim_counts.get(c.concept_id, 0),
+            )
+            if (
+                c.concept_id == concept_name_or_id
+                or c.canonical_name.lower() == needle
+                or (target_id is None and any(str(a).lower() == needle for a in aliases))
+            ):
+                target_id = c.concept_id
+
+        for r in crels:
+            graph.add_edge(
+                r.from_concept_id,
+                r.to_concept_id,
+                relation_type=r.relation_type,
+                status=r.status,
+            )
+
+        if target_id is None or target_id not in graph:
+            return {"found": False, "concept": concept_name_or_id, "nodes": [], "edges": []}
+
+        sub_nodes = set(nx.single_source_shortest_path_length(graph.to_undirected(), target_id, cutoff=clamped_depth))
+        sub = graph.subgraph(sub_nodes)
+        return {
+            "found": True,
+            "root_concept_id": target_id,
+            "depth": clamped_depth,
+            "nodes": [
+                {"concept_id": nid, **dict(data)} for nid, data in sub.nodes(data=True)
+            ],
+            "edges": [
+                {
+                    "from_concept_id": u,
+                    "to_concept_id": v,
+                    **dict(data),
+                }
+                for u, v, data in sub.edges(data=True)
+            ],
+        }
+
+    def capture_raw_by_agent(
+        self,
+        content: str,
+        *,
+        source_type: SourceType = SourceType.AGENT_REPORT,
+        actor_id: str,
+        box_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[Source, list[SourceSegment], FrozenSource]:
+        """Porte MCP `capture_raw` (§7.1) : force `voice='augmented'` et `trust_tier='agent_submitted'`."""
+        return self.capture_and_freeze(
+            content,
+            source_type=source_type,
+            capture_channel=CaptureChannel.MCP,
+            actor_id=actor_id,
+            source_origin=actor_id,
+            box_id=box_id,
+            extraction_policy=ExtractionPolicy.ALL_SEGMENTS,
+            contains_external_paste=True,
+            metadata=metadata,
+        )
+
+    def report_usage(
+        self,
+        *,
+        assembly_id: str,
+        cited_claim_ids: list[str],
+        actor_id: str,
+        outcome: str | None = None,
+        box_id: str | None = None,
+        max_claims_per_assembly: int = 10,
+        max_claims_per_session: int = 50,
+    ) -> dict[str, Any]:
+        """Enregistre `CLAIM_CITED` vérifié par `assembly_id`, dédoublonné et plafonné (§7.1 & §8)."""
+        self.store._get_actor(actor_id)
+        record = self._assemblies.get(assembly_id)
+        if record is None:
+            raise OntologyViolationError(
+                f"assembly_id inconnu ou expiré ('{assembly_id}') : auto-inflation bloquée."
+            )
+
+        effective_box_id = box_id if box_id is not None else record.box_id
+        unique_requested = list(dict.fromkeys(cited_claim_ids))
+        unserved = [cid for cid in unique_requested if cid not in record.served_claim_ids]
+        if unserved:
+            raise OntologyViolationError(
+                f"Claims non servis dans '{assembly_id}' ({', '.join(unserved)}) : auto-inflation bloquée."
+            )
+
+        fresh = [cid for cid in unique_requested if cid not in record.reported_claim_ids]
+        deduplicated = [cid for cid in unique_requested if cid in record.reported_claim_ids]
+
+        already_in_assembly = len(record.reported_claim_ids)
+        remaining_assembly = max(0, max_claims_per_assembly - already_in_assembly)
+        session_used = self._session_reported_claims.get(actor_id, 0)
+        remaining_session = max(0, max_claims_per_session - session_used)
+        allowed_slots = min(remaining_assembly, remaining_session)
+
+        if len(fresh) > allowed_slots and allowed_slots == 0 and fresh:
+            raise OntologyViolationError(
+                f"Plafond de citations atteint pour l'assemblage ou la session ('{actor_id}')."
+            )
+
+        accepted = fresh[:allowed_slots]
+        capped_dropped = fresh[allowed_slots:]
+
+        recorded_events: list[str] = []
+        for cid in accepted:
+            ev = self.cite_claim(
+                cid,
+                actor_id=actor_id,
+                assembly_id=assembly_id,
+                box_id=effective_box_id,
+            )
+            record.reported_claim_ids.add(cid)
+            recorded_events.append(ev.event_id)
+
+        self._session_reported_claims[actor_id] = session_used + len(accepted)
+        return {
+            "assembly_id": assembly_id,
+            "outcome": outcome,
+            "recorded_claim_ids": accepted,
+            "deduplicated_claim_ids": deduplicated,
+            "capped_claim_ids": capped_dropped,
+            "event_ids": recorded_events,
+        }
+
+    def flag_for_review(
+        self,
+        item_id: str,
+        *,
+        reason: str,
+        actor_id: str,
+        item_type: str = "claim_review",
+        priority_tier: int = 3,
+        box_id: str | None = None,
+    ) -> DigestItem:
+        """Pousse un claim ou une tension au digest (`DIGEST_ITEM_CREATED`, §7.1)."""
+        target_store, box_row = self._get_store_for_box(box_id)
+        if box_row and box_row.is_sensitive:
+            self._sync_actor_to_silo(target_store, actor_id)
+
+        tier = max(1, min(int(priority_tier), 3))
+        digest_item = DigestItem(
+            item_id=f"flag_{item_type}_{item_id}",
+            item_type=item_type,
+            ref_id=item_id,
+            priority_tier=tier,
+            priority_inputs={"reason": reason, "flagged_by": actor_id},
+            status=DigestItemStatus.PENDING,
+            created_at=self.clock(),
+        )
+        with target_store.db.session() as session:
+            existing = session.get(DigestItemRow, digest_item.item_id)
+            if existing is not None and existing.status == DigestItemStatus.PENDING.value:
+                return digest_item
+        target_store.create_digest_item(digest_item, actor_id=actor_id)
+        return digest_item
+
+    def get_daily_digest(
+        self,
+        *,
+        limit: int | None = None,
+        box_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lecture seule de la file priorisée des décisions en attente (§7.1)."""
+        target_store, _ = self._get_store_for_box(box_id)
+        cap = min(limit or self.settings.daily_digest_limit, 50)
+        with target_store.db.session() as session:
+            rows = list(
+                session.execute(
+                    select(DigestItemRow)
+                    .where(DigestItemRow.status == DigestItemStatus.PENDING.value)
+                    .order_by(DigestItemRow.priority_tier.asc(), DigestItemRow.created_at.asc())
+                    .limit(cap)
+                )
+                .scalars()
+                .all()
+            )
+        return [
+            {
+                "item_id": r.item_id,
+                "item_type": r.item_type,
+                "ref_id": r.ref_id,
+                "priority_tier": r.priority_tier,
+                "priority_inputs": json.loads(r.priority_inputs_json or "{}"),
+                "status": r.status,
+                "created_at": r.created_at,
+            }
+            for r in rows
+        ]
+
+    def propose_box(
+        self,
+        *,
+        slug: str,
+        rationale: str,
+        actor_id: str,
+        display_name: str | None = None,
+        volatility_tier: VolatilityTier = VolatilityTier.SLOW_MOVING,
+    ) -> Box:
+        """Propose une Box (`status='proposed'`) sans jamais l'activer ni la rendre sensible."""
+        box = Box(
+            slug=slug,
+            display_name=display_name or slug,
+            status=BoxStatus.PROPOSED,
+            is_sensitive=False,
+            volatility_tier=volatility_tier,
+            created_at=self.clock(),
+        )
+        self.store.create_box(box, actor_id=actor_id)
+        self.flag_for_review(
+            box.box_id,
+            reason=rationale,
+            actor_id=actor_id,
+            item_type="box_proposal",
+            priority_tier=3,
+        )
+        return box
+
+    def resolve_validation(
+        self,
+        item_id: str,
+        decision: str,
+        *,
+        actor_id: str,
+        rationale: str | None = None,
+        box_id: str | None = None,
+        snoozed_until: datetime | None = None,
+    ) -> MemoryEvent:
+        """Canal humain uniquement (`may_resolve=1`, §7.2) : tranche claims, tensions ou promotions."""
+        actor = self.store._get_actor(actor_id)
+        assert_actor_may_resolve(
+            ActorKind(actor.actor_kind), bool(actor.may_resolve), "resolve_validation"
+        )
+
+        target_store, box_row = self._get_store_for_box(box_id)
+        if box_row and box_row.is_sensitive:
+            self._sync_actor_to_silo(target_store, actor_id)
+
+        action = decision.strip().lower()
+        if action == "validate":
+            ev = self.validate_claim(item_id, actor_id=actor_id, box_id=box_id, rationale=rationale)
+        elif action == "reject_garbage":
+            ev = self.reject_claim(
+                item_id, RejectionKind.GARBAGE, actor_id=actor_id, box_id=box_id, rationale=rationale
+            )
+        elif action == "refute_with_rationale":
+            ev = self.reject_claim(
+                item_id, RejectionKind.REFUTED, actor_id=actor_id, box_id=box_id, rationale=rationale
+            )
+        elif action == "reopen":
+            ev = self.reopen_claim(item_id, actor_id=actor_id, box_id=box_id, rationale=rationale)
+        elif action == "keep_user":
+            ev = self.resolve_tension(
+                item_id,
+                TensionStatus.RESOLVED_KEEP_USER,
+                actor_id=actor_id,
+                box_id=box_id,
+                rationale=rationale,
+            )
+        elif action == "adopt_new":
+            ev = self.resolve_tension(
+                item_id,
+                TensionStatus.RESOLVED_ADOPT_NEW,
+                actor_id=actor_id,
+                box_id=box_id,
+                rationale=rationale,
+            )
+        elif action == "coexist":
+            ev = self.resolve_tension(
+                item_id,
+                TensionStatus.RESOLVED_COEXIST,
+                actor_id=actor_id,
+                box_id=box_id,
+                rationale=rationale,
+            )
+        elif action == "defer_investigate":
+            until = snoozed_until or (self.clock() + timedelta(days=7))
+            ev = self.defer_tension(
+                item_id, until, actor_id=actor_id, box_id=box_id, rationale=rationale
+            )
+        elif action == "promote_global":
+            ev = self.promote_claim_global(item_id, actor_id=actor_id, box_id=box_id)
+        else:
+            raise OntologyViolationError(f"Décision `resolve_validation` inconnue : '{decision}'.")
+
+        # Clôture l'éventuel DigestItem en attente associé
+        with target_store.db.session() as session:
+            pending_digest_ids = list(
+                session.execute(
+                    select(DigestItemRow.item_id).where(
+                        DigestItemRow.status == DigestItemStatus.PENDING.value,
+                        (DigestItemRow.item_id == item_id) | (DigestItemRow.ref_id == item_id),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        for did in pending_digest_ids:
+            target_store.decide_digest_item(did, decision=action, actor_id=actor_id)
+
+        return ev

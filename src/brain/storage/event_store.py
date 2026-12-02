@@ -16,6 +16,7 @@ from brain.domain.models import (
     ClaimEvidence,
     Concept,
     ConceptRelation,
+    DigestItem,
     MemoryEvent,
     Relation,
     Source,
@@ -29,6 +30,7 @@ from brain.domain.ontology import (
     ClaimScope,
     ClockFn,
     ConceptStatus,
+    DigestItemStatus,
     EventType,
     OntologyViolationError,
     RejectionKind,
@@ -1100,6 +1102,37 @@ class EventStore:
             escalated_events.append(self.append_event(ev))
         return escalated_events
 
+    def create_digest_item(self, item: DigestItem, *, actor_id: str) -> MemoryEvent:
+        """Émet `DIGEST_ITEM_CREATED` pour pousser un claim, une tension ou une proposition au digest."""
+        self._get_actor(actor_id)
+        event = MemoryEvent(
+            event_type=EventType.DIGEST_ITEM_CREATED,
+            actor_id=actor_id,
+            payload=item.model_dump(mode="json"),
+            created_at=self._clock(),
+        )
+        return self.append_event(event)
+
+    def decide_digest_item(
+        self,
+        item_id: str,
+        *,
+        decision: str,
+        actor_id: str,
+    ) -> MemoryEvent:
+        """Tranche un item de la file du digest (`DIGEST_ITEM_DECIDED`, canal humain uniquement)."""
+        actor = self._get_actor(actor_id)
+        assert_actor_may_resolve(
+            ActorKind(actor.actor_kind), bool(actor.may_resolve), EventType.DIGEST_ITEM_DECIDED.value
+        )
+        event = MemoryEvent(
+            event_type=EventType.DIGEST_ITEM_DECIDED,
+            actor_id=actor_id,
+            payload={"item_id": item_id, "decision": decision},
+            created_at=self._clock(),
+        )
+        return self.append_event(event)
+
     # ------------------------------------------------------------------
     # Projecteur 100 % déterministe (aucun appel à now()/utc_now())
     # ------------------------------------------------------------------
@@ -1481,15 +1514,41 @@ class EventStore:
             if crel is None:
                 raise EventStoreError("Relation de concept introuvable.")
             crel.status = ConceptStatus.VALIDATED.value
+        elif etype == EventType.DIGEST_ITEM_CREATED:
+            if session.get(DigestItemRow, p["item_id"]) is None:
+                session.add(
+                    DigestItemRow(
+                        item_id=p["item_id"],
+                        item_type=p["item_type"],
+                        ref_id=p["ref_id"],
+                        priority_tier=p["priority_tier"],
+                        priority_inputs_json=json.dumps(
+                            p.get("priority_inputs", {}), ensure_ascii=False, sort_keys=True
+                        ),
+                        status=p.get("status", DigestItemStatus.PENDING.value),
+                        decision=p.get("decision"),
+                        created_at=p.get("created_at", ev_ts),
+                        decided_at=p.get("decided_at"),
+                    )
+                )
+        elif etype == EventType.DIGEST_ITEM_DECIDED:
+            drow = session.get(DigestItemRow, p["item_id"])
+            if drow is None:
+                raise EventStoreError(f"DigestItem introuvable : {p['item_id']}")
+            drow.status = DigestItemStatus.DECIDED.value
+            drow.decision = p.get("decision")
+            drow.decided_at = ev_ts
+        elif etype == EventType.DIGEST_ITEM_EXPIRED:
+            drow = session.get(DigestItemRow, p["item_id"])
+            if drow is not None:
+                drow.status = DigestItemStatus.EXPIRED.value
+                drow.decided_at = ev_ts
         elif etype in (
             EventType.SECRET_REDACTED,
             EventType.SOURCE_RELIABILITY_UPDATED,
             EventType.SOURCE_RETRACTED,
             EventType.SOURCE_PURGED,
             EventType.LEARNING_ATTEMPT_RECORDED,
-            EventType.DIGEST_ITEM_CREATED,
-            EventType.DIGEST_ITEM_DECIDED,
-            EventType.DIGEST_ITEM_EXPIRED,
         ):
             # Événements gérés par les jalons suivants ou audit append-only
             pass

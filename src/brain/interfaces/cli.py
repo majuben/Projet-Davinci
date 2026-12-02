@@ -378,6 +378,54 @@ def restore_cmd(
     )
 
 
+@app.command("mcp")
+def mcp_cmd(
+    actor_id: Annotated[
+        str | None,
+        typer.Option("--actor", help="Acteur MCP par défaut (session locale stdio)."),
+    ] = None,
+    transport: Annotated[
+        str, typer.Option("--transport", help="Transport FastMCP (stdio, streamable-http).")
+    ] = "stdio",
+    hash_embedder: Annotated[
+        bool,
+        typer.Option("--hash-embedder", help="Utilise l'embedder hash déterministe."),
+    ] = False,
+) -> None:
+    """Démarre le serveur FastMCP (§7.1) au-dessus de `BrainService`."""
+    from brain.interfaces.mcp_server import create_mcp_server
+
+    settings = get_settings()
+    svc = BrainService(settings)
+    try:
+        svc.ensure_default_actors()
+        emb = _resolve_embedder(settings, use_hash=hash_embedder)
+        mcp = create_mcp_server(svc, embedder=emb, default_actor_id=actor_id)
+        mcp.run(transport=transport)  # type: ignore[arg-type]
+    finally:
+        svc.close()
+
+
+@app.command("serve-api")
+def serve_api_cmd(
+    host: Annotated[str, typer.Option("--host", help="Adresse d'écoute locale.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="Port TCP d'écoute.")] = 8765,
+) -> None:
+    """Démarre l'API REST FastAPI du canal humain (strictement hors MCP, §7.2)."""
+    import uvicorn
+
+    from brain.interfaces.api import create_human_api
+
+    settings = get_settings()
+    svc = BrainService(settings)
+    try:
+        svc.ensure_default_actors()
+        api = create_human_api(svc)
+        uvicorn.run(api, host=host, port=port)
+    finally:
+        svc.close()
+
+
 class _NoOpGateway:
     """Passerelle neutre pour `brain sleep --dry-llm` (zéro appel LLM)."""
 
